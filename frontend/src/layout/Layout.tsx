@@ -1,61 +1,55 @@
-import { useState } from "react";
-import { NavLink, Outlet, useNavigate } from "react-router-dom";
+import { NavLink, Outlet } from "react-router-dom";
 import { useAuth } from "@/auth/AuthContext";
 
 export function Layout() {
   const { user, logout } = useAuth();
-  const navigate = useNavigate();
-  const [mobileOpen, setMobileOpen] = useState(false);
-
-  async function onLogout() {
-    await logout();
-    navigate("/login");
-  }
-
-  if (!user) return null;
 
   return (
-    <div className="layout">
-      <aside className={mobileOpen ? "sidebar open" : "sidebar"}>
-        <h2>UGSMCS</h2>
-        <div className="brand-sub">Debre Berhan University</div>
-        <NavLink to="/dashboard" onClick={() => setMobileOpen(false)}>Dashboard</NavLink>
-
-        <div className="section">Gate Operations</div>
-        <NavLink to="/persons" onClick={() => setMobileOpen(false)}>Persons</NavLink>
-        <NavLink to="/materials" onClick={() => setMobileOpen(false)}>Materials</NavLink>
-        <NavLink to="/gate" onClick={() => setMobileOpen(false)}>Gate entry / exit</NavLink>
-        <NavLink to="/history" onClick={() => setMobileOpen(false)}>History</NavLink>
-
-        {user.role === "ADMINISTRATOR" && (
-          <>
-            <div className="section">Administration</div>
-            <NavLink to="/admin/users" onClick={() => setMobileOpen(false)}>Security Officers</NavLink>
-            <NavLink to="/admin/categories" onClick={() => setMobileOpen(false)}>Categories</NavLink>
-            <NavLink to="/admin/authorization" onClick={() => setMobileOpen(false)}>Authorization Rules</NavLink>
-            <NavLink to="/admin/entities" onClick={() => setMobileOpen(false)}>Responsible Entities</NavLink>
-            <NavLink to="/admin/pending-materials" onClick={() => setMobileOpen(false)}>Pending Approvals</NavLink>
-            <NavLink to="/admin/audit-logs" onClick={() => setMobileOpen(false)}>Audit Log</NavLink>
-          </>
-        )}
+    <div className="app-shell">
+      <aside className="sidebar">
+        <div className="brand">UGSMCS</div>
+        <nav>
+          <NavLink to="/dashboard" className={({ isActive }) => isActive ? "active" : ""}>
+            Dashboard
+          </NavLink>
+          <div style={{ padding: "12px 20px", fontSize: 11, color: "#64748b", textTransform: "uppercase", letterSpacing: 0.5 }}>
+            Gate Operations
+          </div>
+          <NavLink to="/persons" className={({ isActive }) => isActive ? "active" : ""}>Persons</NavLink>
+          <NavLink to="/materials" className={({ isActive }) => isActive ? "active" : ""}>Materials</NavLink>
+          <NavLink to="/gate" className={({ isActive }) => isActive ? "active" : ""}>Gate entry / exit</NavLink>
+          <NavLink to="/history" className={({ isActive }) => isActive ? "active" : ""}>History</NavLink>
+          {user?.role === "ADMINISTRATOR" && (
+            <>
+              <div style={{ padding: "12px 20px", fontSize: 11, color: "#64748b", textTransform: "uppercase", letterSpacing: 0.5 }}>
+                Administration
+              </div>
+              <NavLink to="/admin/users" className={({ isActive }) => isActive ? "active" : ""}>Security Officers</NavLink>
+              <NavLink to="/admin/categories" className={({ isActive }) => isActive ? "active" : ""}>Categories</NavLink>
+              <NavLink to="/admin/authorization" className={({ isActive }) => isActive ? "active" : ""}>Authorization Rules</NavLink>
+              <NavLink to="/admin/pending" className={({ isActive }) => isActive ? "active" : ""}>Pending Approvals</NavLink>
+              <NavLink to="/admin/audit" className={({ isActive }) => isActive ? "active" : ""}>Audit Log</NavLink>
+            </>
+          )}
+        </nav>
       </aside>
 
-      <main className="main">
-        <div className="topbar">
-          <div style={{ display: "flex", alignItems: "center" }}>
-            <button className="mobile-toggle" onClick={() => setMobileOpen(!mobileOpen)}>?</button>
-            <h1>UGSMCS</h1>
+      <div className="main">
+        <header className="topbar">
+          <span style={{ fontSize: 14, color: "#64748b" }}>
+            {user?.role === "ADMINISTRATOR" ? "Administrator" : "Security Officer"}
+          </span>
+          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+            <span style={{ fontSize: 14, fontWeight: 600 }}>{user?.username}</span>
+            <button onClick={logout}>Log out</button>
           </div>
-          <div className="user-info">
-            <div className="user-badge">
-              <span className="username">{user.username}</span>
-              <span className={`role-pill ${user.role}`}>{user.role === "ADMINISTRATOR" ? "Admin" : "Officer"}</span>
-            </div>
-            <button onClick={onLogout}>Log out</button>
-          </div>
-        </div>
-        <Outlet />
-      </main>
+        </header>
+        <main className="content">
+          <Outlet />
+        </main>
+      </div>
     </div>
   );
 }
+
+export default Layout;

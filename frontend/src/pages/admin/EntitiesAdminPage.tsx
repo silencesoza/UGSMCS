@@ -1,15 +1,6 @@
 import { useEffect, useState } from "react";
 import { listEntities, createEntity } from "@/api/entities";
 import type { ResponsibleEntity } from "@/types/api";
-import { Card } from "@/components/Card";
-import { Button } from "@/components/Button";
-import { Input } from "@/components/Input";
-import { Field } from "@/components/Field";
-import { Table } from "@/components/Table";
-import type { Column } from "@/components/Table";
-import { Badge } from "@/components/Badge";
-import { Modal } from "@/components/Modal";
-import { EmptyState } from "@/components/EmptyState";
 import { useToast } from "@/components/Toast";
 
 export function EntitiesAdminPage() {
@@ -23,9 +14,13 @@ export function EntitiesAdminPage() {
 
   async function load() {
     setLoading(true);
-    try { setRows(await listEntities()); }
-    catch (e: any) { toast.error(e?.message ?? "Failed to load entities"); }
-    finally { setLoading(false); }
+    try {
+      setRows(await listEntities());
+    } catch (e: any) {
+      toast.error(e?.message ?? "Failed to load entities");
+    } finally {
+      setLoading(false);
+    }
   }
   useEffect(() => { load(); /* eslint-disable-next-line */ }, []);
 
@@ -34,35 +29,131 @@ export function EntitiesAdminPage() {
     try {
       await createEntity({ name: name.trim(), description: description.trim() || null });
       toast.success("Entity created");
-      setCreateOpen(false); setName(""); setDescription("");
+      setCreateOpen(false);
+      setName("");
+      setDescription("");
       await load();
-    } catch (e: any) { toast.error(e?.message ?? "Create failed"); }
-    finally { setBusy(false); }
+    } catch (e: any) {
+      toast.error(e?.message ?? "Create failed");
+    } finally {
+      setBusy(false);
+    }
   }
 
-  const columns: Column<ResponsibleEntity>[] = [
-    { header: "Name", render: (e) => <strong>{e.name}</strong> },
-    { header: "Description", render: (e) => e.description ?? "?" },
-    { header: "Status", render: (e) => <Badge value={e.active ? "ACTIVE" : "DISABLED"} /> },
-  ];
-
   return (
-    <div>
-      <Card title="Responsible Entities"
-        actions={<Button variant="primary" onClick={() => setCreateOpen(true)}>New entity</Button>}>
-        {loading ? <div className="loading"><div className="spinner"></div>Loading...</div>
-         : rows.length === 0 ? <EmptyState title="No entities" description="Add departments or other entities that own university material." />
-         : <Table columns={columns} rows={rows} rowKey={(e) => e.id} />}
-      </Card>
+    <>
+      <div className="page-header">
+        <div>
+          <h1>Responsible Entities</h1>
+          <div className="subtitle">
+            Departments, offices, and other organizations that own university materials
+          </div>
+        </div>
+        <button className="primary" onClick={() => setCreateOpen(true)}>
+          + New entity
+        </button>
+      </div>
 
-      <Modal open={createOpen} onClose={() => setCreateOpen(false)} title="New responsible entity"
-        footer={<>
-          <Button onClick={() => setCreateOpen(false)}>Cancel</Button>
-          <Button variant="primary" disabled={!name.trim() || busy} loading={busy} onClick={submit}>Create</Button>
-        </>}>
-        <Field label="Name" required><Input value={name} onChange={(e) => setName(e.target.value)} autoFocus /></Field>
-        <Field label="Description"><Input value={description} onChange={(e) => setDescription(e.target.value)} /></Field>
-      </Modal>
-    </div>
+      <div className="card">
+        {loading ? (
+          <p style={{ color: "var(--text-muted)" }}>Loading…</p>
+        ) : rows.length === 0 ? (
+          <div style={{ textAlign: "center", padding: "32px 0", color: "var(--text-muted)" }}>
+            <p style={{ margin: 0 }}>No entities</p>
+            <p style={{ margin: "8px 0 0", fontSize: 13 }}>
+              Add departments or other entities that own university material.
+            </p>
+          </div>
+        ) : (
+          <div style={{ overflowX: "auto" }}>
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Description</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((e) => (
+                  <tr key={e.id}>
+                    <td style={{ fontWeight: 600 }}>{e.name}</td>
+                    <td>{e.description ?? "—"}</td>
+                    <td>
+                      <span className={`badge ${e.active ? "success" : "neutral"}`}>
+                        {e.active ? "Active" : "Inactive"}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {createOpen && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(15, 23, 42, 0.55)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: 16,
+            zIndex: 1000,
+          }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setCreateOpen(false);
+          }}
+        >
+          <div
+            className="card"
+            style={{ maxWidth: 520, width: "100%", boxShadow: "var(--shadow-lg)" }}
+          >
+            <h2 style={{ fontSize: 17, fontWeight: 700, marginTop: 0 }}>
+              New responsible entity
+            </h2>
+
+            <div className="form-field">
+              <label className="form-label" htmlFor="entName">Name *</label>
+              <input
+                id="entName"
+                className="form-input"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                autoFocus
+                placeholder="e.g. Department of Software Engineering"
+              />
+            </div>
+
+            <div className="form-field">
+              <label className="form-label" htmlFor="entDesc">Description</label>
+              <input
+                id="entDesc"
+                className="form-input"
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder="Optional description"
+              />
+            </div>
+
+            <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 20 }}>
+              <button onClick={() => setCreateOpen(false)}>Cancel</button>
+              <button
+                className="primary"
+                disabled={!name.trim() || busy}
+                onClick={submit}
+              >
+                {busy ? "Creating…" : "Create"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
   );
 }
+
+export default EntitiesAdminPage;

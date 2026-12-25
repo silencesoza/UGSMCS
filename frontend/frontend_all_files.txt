@@ -1,0 +1,3278 @@
+﻿
+
+===== FILE: src\api\audit.ts =====
+import { client } from "./client";
+import type { AuditLogEntry, Page } from "@/types/api";
+
+export async function listAuditLogs(page = 0, size = 50): Promise<Page<AuditLogEntry>> {
+  const res = await client.get<Page<AuditLogEntry>>("/api/admin/audit-logs", { params: { page, size } });
+  return res.data;
+}
+
+
+
+===== FILE: src\api\auth.ts =====
+import { client } from "./client";
+import type { ChangePasswordRequest, LoginRequest, LoginResponse, MeResponse } from "@/types/api";
+
+export async function login(req: LoginRequest): Promise<LoginResponse> {
+  const res = await client.post<LoginResponse>("/api/auth/login", req);
+  return res.data;
+}
+export async function logout(): Promise<void> { await client.post("/api/auth/logout"); }
+export async function me(): Promise<MeResponse> {
+  const res = await client.get<MeResponse>("/api/auth/me");
+  return res.data;
+}
+export async function changePassword(req: ChangePasswordRequest): Promise<void> {
+  await client.post("/api/auth/change-password", req);
+}
+
+
+
+===== FILE: src\api\categories.ts =====
+import { client } from "./client";
+import type { Category, CategoryInput } from "@/types/api";
+
+export async function listCategories(): Promise<Category[]> {
+  const res = await client.get<Category[]>("/api/categories");
+  return res.data;
+}
+export async function getCategory(id: number): Promise<Category> {
+  const res = await client.get<Category>(`/api/categories/${id}`);
+  return res.data;
+}
+export async function createCategory(req: CategoryInput): Promise<Category> {
+  const res = await client.post<Category>("/api/categories", req);
+  return res.data;
+}
+export async function updateCategory(id: number, req: CategoryInput): Promise<Category> {
+  const res = await client.put<Category>(`/api/categories/${id}`, req);
+  return res.data;
+}
+
+
+
+===== FILE: src\api\client.ts =====
+import axios from "axios";
+import type { AxiosError, AxiosInstance } from "axios";
+import { ApiError } from "./errors";
+
+const baseURL = import.meta.env.VITE_API_BASE_URL ?? "";
+
+export const client: AxiosInstance = axios.create({
+  baseURL,
+  withCredentials: true,
+  headers: { "Content-Type": "application/json" },
+  timeout: 20000,
+});
+
+client.interceptors.response.use(
+  (response) => response,
+  (error: AxiosError) => {
+    const apiError = ApiError.fromAxios(error);
+    if (apiError.status === 401 && !(error.config?.url ?? "").includes("/auth/login")) {
+      window.dispatchEvent(new Event("auth-expired"));
+    }
+    return Promise.reject(apiError);
+  },
+);
+
+
+
+===== FILE: src\api\entities.ts =====
+import { client } from "./client";
+import type { EntityInput, ResponsibleEntity } from "@/types/api";
+
+export async function listEntities(): Promise<ResponsibleEntity[]> {
+  const res = await client.get<ResponsibleEntity[]>("/api/entities");
+  return res.data;
+}
+export async function createEntity(req: EntityInput): Promise<ResponsibleEntity> {
+  const res = await client.post<ResponsibleEntity>("/api/admin/entities", req);
+  return res.data;
+}
+
+
+
+===== FILE: src\api\errors.test.ts =====
+import { describe, it, expect } from "vitest";
+import { ApiError, defaultMessageFor } from "./errors";
+
+describe("errors", () => {
+  it("maps 401 to a session expired message", () => {
+    expect(defaultMessageFor(401)).toMatch(/session/i);
+  });
+  it("maps 403 to a not-allowed message", () => {
+    expect(defaultMessageFor(403)).toMatch(/not allowed/i);
+  });
+  it("maps 423 to a locked message", () => {
+    expect(defaultMessageFor(423)).toMatch(/locked/i);
+  });
+  it("maps 428 to an authorization message", () => {
+    expect(defaultMessageFor(428)).toMatch(/authorization/i);
+  });
+  it("builds ApiError with status and body", () => {
+    const err = new ApiError(409, "conflict", { status: 409, message: "conflict", timestamp: "2026-01-01" });
+    expect(err.status).toBe(409);
+    expect(err.body?.message).toBe("conflict");
+  });
+});
+
+
+
+===== FILE: src\api\errors.ts =====
+export interface ApiErrorBody {
+  status: number;
+  message: string;
+  timestamp: string;
+}
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly body: ApiErrorBody | null;
+
+  constructor(status: number, message: string, body: ApiErrorBody | null) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.body = body;
+  }
+
+  static fromAxios(err: unknown): ApiError {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const anyErr = err as any;
+    if (anyErr?.response) {
+      const status: number = anyErr.response.status;
+      const body = anyErr.response.data as ApiErrorBody | undefined;
+      const message = body?.message ?? defaultMessageFor(status) ?? anyErr.message ?? "Request failed";
+      return new ApiError(status, message, body ?? null);
+    }
+    return new ApiError(0, "Network error. Check your connection.", null);
+  }
+}
+
+export function defaultMessageFor(status: number): string | null {
+  switch (status) {
+    case 400: return "Some fields are invalid. Please review and try again.";
+    case 401: return "Your session expired. Please sign in again.";
+    case 403: return "You are not allowed to perform this action.";
+    case 404: return "The requested item was not found.";
+    case 409: return "This conflicts with an existing record.";
+    case 422: return "A business rule prevents this action.";
+    case 423: return "This account is temporarily locked. Try again in 5 minutes.";
+    case 428: return "This exit requires a verified paper authorization.";
+    case 500: case 502: case 503: return "Server error. Please try again shortly.";
+    default: return null;
+  }
+}
+
+export function isBlockedGateResult(err: ApiError): boolean {
+  return err.status === 409 && err.body !== null;
+}
+export function isAuthorizationRequired(err: ApiError): boolean {
+  return err.status === 428;
+}
+
+
+
+===== FILE: src\api\gate.ts =====
+import { client } from "./client";
+import type { GateRequest, GateResult } from "@/types/api";
+
+export async function recordEntry(req: GateRequest): Promise<GateResult> {
+  const res = await client.post<GateResult>("/api/gate/entry", req);
+  return res.data;
+}
+export async function recordExit(req: GateRequest): Promise<GateResult> {
+  const res = await client.post<GateResult>("/api/gate/exit", req);
+  return res.data;
+}
+
+
+
+===== FILE: src\api\materials.ts =====
+import { client } from "./client";
+import type { ApprovalStatus, LifecycleChangeRequest, Material, MaterialInput, StatusCorrectionRequest } from "@/types/api";
+
+export async function searchMaterials(q?: string, approvalStatus?: ApprovalStatus): Promise<Material[]> {
+  const params: Record<string, string> = {};
+  if (q) params.q = q;
+  if (approvalStatus) params.approvalStatus = approvalStatus;
+  const res = await client.get<Material[]>("/api/materials", { params });
+  return res.data;
+}
+export async function getMaterial(id: number): Promise<Material> {
+  const res = await client.get<Material>(`/api/materials/${id}`);
+  return res.data;
+}
+export async function registerMaterial(req: MaterialInput): Promise<Material> {
+  const res = await client.post<Material>("/api/materials", req);
+  return res.data;
+}
+export async function approveMaterial(id: number): Promise<Material> {
+  const res = await client.post<Material>(`/api/admin/materials/${id}/approve`);
+  return res.data;
+}
+export async function rejectMaterial(id: number): Promise<Material> {
+  const res = await client.post<Material>(`/api/admin/materials/${id}/reject`);
+  return res.data;
+}
+export async function deactivateMaterial(id: number): Promise<Material> {
+  const res = await client.post<Material>(`/api/admin/materials/${id}/deactivate`);
+  return res.data;
+}
+export async function setLifecycle(id: number, req: LifecycleChangeRequest): Promise<Material> {
+  const res = await client.put<Material>(`/api/admin/materials/${id}/lifecycle`, req);
+  return res.data;
+}
+export async function correctStatus(id: number, req: StatusCorrectionRequest): Promise<Material> {
+  const res = await client.put<Material>(`/api/admin/materials/${id}/status`, req);
+  return res.data;
+}
+
+export async function listByPerson(personId: number): Promise<Material[]> {
+  const res = await client.get<Material[]>(`/api/materials/by-person/${personId}`);
+  return res.data;
+}
+
+
+
+===== FILE: src\api\persons.ts =====
+import { client } from "./client";
+import type { Person, PersonInput, PersonUpdateInput } from "../types/api";
+
+export async function searchPersons(q?: string): Promise<Person[]> {
+  const res = await client.get<Person[]>("/api/persons", {
+    params: q ? { q } : undefined,
+  });
+  return res.data;
+}
+
+export async function getPerson(id: number): Promise<Person> {
+  const res = await client.get<Person>(`/api/persons/${id}`);
+  return res.data;
+}
+
+export async function registerPerson(req: PersonInput): Promise<Person> {
+  const res = await client.post<Person>("/api/persons", req);
+  return res.data;
+}
+
+export async function updatePerson(
+  id: number,
+  req: PersonUpdateInput
+): Promise<Person> {
+  const res = await client.put<Person>(`/api/persons/${id}`, req);
+  return res.data;
+}
+
+export async function deactivatePerson(id: number): Promise<Person> {
+  const res = await client.post<Person>(
+    `/api/admin/persons/${id}/deactivate`
+  );
+  return res.data;
+}
+
+export async function uploadPersonPhoto(
+  id: number,
+  blob: Blob
+): Promise<void> {
+  const form = new FormData();
+  form.append("file", blob, "photo.jpg");
+  await client.post(`/api/persons/${id}/photograph`, form, {
+    headers: { "Content-Type": "multipart/form-data" },
+  });
+}
+
+export function personPhotoUrl(id: number): string {
+  const base = import.meta.env.VITE_API_BASE_URL || "";
+  return `${base}/api/persons/${id}/photograph`;
+}
+
+
+===== FILE: src\api\rules.ts =====
+import { client } from "./client";
+import type { AuthorizationRule, UpdateAuthorizationRuleRequest } from "@/types/api";
+
+export async function listRules(): Promise<AuthorizationRule[]> {
+  const res = await client.get<AuthorizationRule[]>("/api/authorization-rules");
+  return res.data;
+}
+export async function setRule(categoryId: number, req: UpdateAuthorizationRuleRequest): Promise<AuthorizationRule> {
+  const res = await client.put<AuthorizationRule>(`/api/admin/authorization-rules/${categoryId}`, req);
+  return res.data;
+}
+
+
+
+===== FILE: src\api\transactions.ts =====
+import { client } from "./client";
+import type { Page, Transaction } from "@/types/api";
+
+export async function listTransactions(
+  materialId?: number,
+  page = 0,
+  size = 50,
+): Promise<Transaction[] | Page<Transaction>> {
+  const params: Record<string, string | number> = { page, size };
+  if (materialId !== undefined) params.materialId = materialId;
+  const res = await client.get<Transaction[] | Page<Transaction>>(
+    "/api/transactions",
+    { params },
+  );
+  return res.data;
+}
+
+export async function listByPerson(
+  personId: number,
+  page = 0,
+  size = 20,
+): Promise<Transaction[]> {
+  const res = await client.get<Transaction[]>(
+    `/api/transactions/by-person/${personId}`,
+    { params: { page, size } },
+  );
+  return res.data;
+}
+
+
+
+===== FILE: src\api\users.ts =====
+import { client } from "./client";
+import type { CreateUserRequest, ResetPasswordRequest, UpdateUserStatusRequest, User } from "@/types/api";
+
+export async function listUsers(): Promise<User[]> {
+  const res = await client.get<User[]>("/api/admin/users");
+  return res.data;
+}
+export async function createUser(req: CreateUserRequest): Promise<User> {
+  const res = await client.post<User>("/api/admin/users", req);
+  return res.data;
+}
+export async function setUserStatus(id: number, req: UpdateUserStatusRequest): Promise<User> {
+  const res = await client.put<User>(`/api/admin/users/${id}/status`, req);
+  return res.data;
+}
+export async function resetUserPassword(id: number, req: ResetPasswordRequest): Promise<void> {
+  await client.put(`/api/admin/users/${id}/password`, req);
+}
+
+
+
+===== FILE: src\auth\AuthContext.tsx =====
+import { createContext, useContext, useEffect, useState } from "react";
+import type { ReactNode } from "react";
+import { login as apiLogin, logout as apiLogout, me as apiMe } from "@/api/auth";
+import type { LoginResponse } from "@/types/api";
+
+type AuthContextValue = {
+  user: LoginResponse | null;
+  loading: boolean;
+  login: (username: string, password: string) => Promise<void>;
+  logout: () => Promise<void>;
+};
+
+const AuthContext = createContext<AuthContextValue | undefined>(undefined);
+
+export function AuthProvider({ children }: { children: ReactNode }) {
+  const [user, setUser] = useState<LoginResponse | null>(() => {
+    const stored = sessionStorage.getItem("ugsmcs_user");
+    return stored ? (JSON.parse(stored) as LoginResponse) : null;
+  });
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    apiMe()
+      .then((me) => {
+        setUser({ username: me.username, role: me.role });
+      })
+      .catch(() => {
+        /* not logged in */
+      })
+      .finally(() => setLoading(false));
+  }, []);
+
+  async function login(username: string, password: string) {
+    const response = await apiLogin({ username, password });
+    setUser(response);
+    sessionStorage.setItem("ugsmcs_user", JSON.stringify(response));
+  }
+
+  async function logout() {
+    try { await apiLogout(); } catch { /* ignore */ }
+    setUser(null);
+    sessionStorage.removeItem("ugsmcs_user");
+  }
+
+  useEffect(() => {
+    const handler = () => {
+      setUser(null);
+      sessionStorage.removeItem("ugsmcs_user");
+    };
+    window.addEventListener("auth-expired", handler);
+    return () => window.removeEventListener("auth-expired", handler);
+  }, []);
+
+  return (
+    <AuthContext.Provider value={{ user, loading, login, logout }}>
+      {children}
+    </AuthContext.Provider>
+  );
+}
+
+export function useAuth(): AuthContextValue {
+  const ctx = useContext(AuthContext);
+  if (!ctx) throw new Error("useAuth must be used inside AuthProvider");
+  return ctx;
+}
+
+
+
+===== FILE: src\auth\RequireAuth.tsx =====
+import { Navigate, Outlet, useLocation } from "react-router-dom";
+import { useAuth } from "./AuthContext";
+
+export function RequireAuth() {
+  const { user, loading } = useAuth();
+  const location = useLocation();
+  if (loading) {
+    return <div className="loading"><div className="spinner"></div>Loading...</div>;
+  }
+  if (!user) return <Navigate to="/login" state={{ from: location }} replace />;
+  return <Outlet />;
+}
+
+export function RequireAdmin() {
+  const { user, loading } = useAuth();
+  if (loading) return null;
+  if (!user) return <Navigate to="/login" replace />;
+  if (user.role !== "ADMINISTRATOR") return <Navigate to="/dashboard" replace />;
+  return <Outlet />;
+}
+
+
+
+===== FILE: src\components\__tests__\Badge.test.tsx =====
+import { describe, it, expect } from "vitest";
+import { render, screen } from "@testing-library/react";
+import { Badge } from "../Badge";
+
+describe("Badge", () => {
+  it("renders the raw value when no label is given", () => {
+    render(<Badge value="SUCCESS" />);
+    expect(screen.getByText("SUCCESS")).toBeInTheDocument();
+  });
+  it("renders the custom label when given", () => {
+    render(<Badge value="ACTIVE" label="ENABLED" />);
+    expect(screen.getByText("ENABLED")).toBeInTheDocument();
+  });
+  it("applies the success class for known success values", () => {
+    const { container } = render(<Badge value="APPROVED" />);
+    expect(container.firstChild).toHaveClass("badge-success");
+  });
+  it("applies the danger class for known danger values", () => {
+    const { container } = render(<Badge value="BLOCKED" />);
+    expect(container.firstChild).toHaveClass("badge-danger");
+  });
+});
+
+
+
+===== FILE: src\components\Badge.tsx =====
+interface BadgeProps {
+  value: string;
+  label?: string;
+}
+
+const KNOWN_GOOD = new Set(["SUCCESS", "INSIDE", "APPROVED", "ACTIVE", "OPENING", "ENABLED"]);
+const KNOWN_BAD = new Set(["BLOCKED", "REJECTED", "OUTSIDE", "LOST", "STOLEN", "DISABLED"]);
+const KNOWN_WARN = new Set(["PENDING", "TRANSFERRED"]);
+const KNOWN_INFO = new Set(["GATE", "INFO"]);
+
+export function Badge({ value, label }: BadgeProps) {
+  let cls = "badge-neutral";
+  if (KNOWN_GOOD.has(value)) cls = "badge-success";
+  else if (KNOWN_BAD.has(value)) cls = "badge-danger";
+  else if (KNOWN_WARN.has(value)) cls = "badge-warning";
+  else if (KNOWN_INFO.has(value)) cls = "badge-info";
+  return <span className={`badge ${cls}`}>{label ?? value}</span>;
+}
+
+
+
+===== FILE: src\components\Button.tsx =====
+import { forwardRef } from "react";
+import type { ButtonHTMLAttributes, ReactNode } from "react";
+
+type Variant = "primary" | "secondary" | "danger" | "ghost";
+type Size = "sm" | "md" | "lg";
+
+interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
+  variant?: Variant;
+  size?: Size;
+  loading?: boolean;
+  block?: boolean;
+  icon?: ReactNode;
+}
+
+export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
+  ({ variant = "secondary", size = "md", loading, block, icon, children, disabled, className = "", ...rest }, ref) => {
+    const variantClass = variant === "secondary" ? "" : `btn-${variant}`;
+    const sizeClass = size === "md" ? "" : `btn-${size}`;
+    const classes = [
+      "btn",
+      variantClass,
+      sizeClass,
+      block ? "btn-block" : "",
+      className,
+    ].filter(Boolean).join(" ");
+
+    return (
+      <button ref={ref} className={classes} disabled={disabled || loading} {...rest}>
+        {loading ? <span className="spinner" style={{ width: 14, height: 14 }}></span> : icon}
+        {children}
+      </button>
+    );
+  }
+);
+Button.displayName = "Button";
+
+
+
+===== FILE: src\components\Card.tsx =====
+import type { ReactNode } from "react";
+
+interface CardProps {
+  title?: string;
+  actions?: ReactNode;
+  children: ReactNode;
+  className?: string;
+}
+
+export function Card({ title, actions, children, className = "" }: CardProps) {
+  return (
+    <div className={`card ${className}`}>
+      {(title || actions) && (
+        <div className="card-header">
+          {title && <h2>{title}</h2>}
+          {actions && <div>{actions}</div>}
+        </div>
+      )}
+      {children}
+    </div>
+  );
+}
+
+
+
+
+===== FILE: src\components\ConfirmDialog.tsx =====
+import { useState } from "react";
+import { Modal } from "./Modal";
+import { Button } from "./Button";
+
+interface ConfirmDialogProps {
+  open: boolean;
+  onClose: () => void;
+  onConfirm: (reason?: string) => void;
+  title: string;
+  message: string;
+  confirmLabel?: string;
+  danger?: boolean;
+  requireReason?: boolean;
+}
+
+export function ConfirmDialog({ open, onClose, onConfirm, title, message, confirmLabel = "Confirm", danger, requireReason }: ConfirmDialogProps) {
+  const [reason, setReason] = useState("");
+
+  function handleConfirm() {
+    onConfirm(requireReason ? reason : undefined);
+    setReason("");
+  }
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={title}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant={danger ? "danger" : "primary"} onClick={handleConfirm} disabled={requireReason && !reason.trim()}>
+            {confirmLabel}
+          </Button>
+        </>
+      }
+    >
+      <p>{message}</p>
+      {requireReason && (
+        <div className="form-field" style={{ marginTop: 12 }}>
+          <label className="form-label">Reason (required)</label>
+          <textarea value={reason} onChange={(e) => setReason(e.target.value)} rows={3} />
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+
+
+===== FILE: src\components\EmptyState.tsx =====
+import type { ReactNode } from "react";
+
+interface EmptyStateProps {
+  title: string;
+  description?: string;
+  action?: ReactNode;
+}
+
+export function EmptyState({ title, description, action }: EmptyStateProps) {
+  return (
+    <div className="empty-state">
+      <h3>{title}</h3>
+      {description && <p>{description}</p>}
+      {action}
+    </div>
+  );
+}
+
+
+
+
+===== FILE: src\components\Field.tsx =====
+import type { ReactNode } from "react";
+
+interface FieldProps {
+  label: string;
+  required?: boolean;
+  hint?: string;
+  error?: string | null;
+  children: ReactNode;
+}
+
+export function Field({ label, required, hint, error, children }: FieldProps) {
+  return (
+    <div className="form-field">
+      <label className="form-label">
+        {label}
+        {required && <span className="required">*</span>}
+      </label>
+      {children}
+      {hint && !error && <div className="form-hint">{hint}</div>}
+      {error && <div className="form-error">{error}</div>}
+    </div>
+  );
+}
+
+
+
+
+===== FILE: src\components\Input.tsx =====
+import { forwardRef } from "react";
+import type { InputHTMLAttributes } from "react";
+
+interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
+  hasError?: boolean;
+}
+
+export const Input = forwardRef<HTMLInputElement, InputProps>(
+  ({ hasError, className = "", ...rest }, ref) => (
+    <input ref={ref} className={`input ${hasError ? "has-error" : ""} ${className}`} {...rest} />
+  )
+);
+Input.displayName = "Input";
+
+
+
+===== FILE: src\components\Modal.tsx =====
+import { useEffect } from "react";
+import type { ReactNode } from "react";
+
+interface ModalProps {
+  open: boolean;
+  onClose: () => void;
+  title: string;
+  children: ReactNode;
+  footer?: ReactNode;
+}
+
+export function Modal({ open, onClose, title, children, footer }: ModalProps) {
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    document.addEventListener("keydown", onKey);
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.body.style.overflow = "";
+    };
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header">
+          <h2>{title}</h2>
+          <button className="btn btn-ghost btn-sm" onClick={onClose} aria-label="Close">?</button>
+        </div>
+        <div className="modal-body">{children}</div>
+        {footer && <div className="modal-footer">{footer}</div>}
+      </div>
+    </div>
+  );
+}
+
+
+
+
+===== FILE: src\components\Pagination.tsx =====
+import { Button } from "./Button";
+
+interface PaginationProps {
+  page: number;
+  totalPages: number;
+  onPageChange: (page: number) => void;
+  totalElements?: number;
+}
+
+export function Pagination({ page, totalPages, onPageChange, totalElements }: PaginationProps) {
+  if (totalPages <= 1) return null;
+  return (
+    <div className="pagination">
+      <Button size="sm" onClick={() => onPageChange(page - 1)} disabled={page === 0}>Previous</Button>
+      <span className="pagination-info">
+        Page {page + 1} of {totalPages}
+        {totalElements !== undefined && ` (${totalElements} total)`}
+      </span>
+      <Button size="sm" onClick={() => onPageChange(page + 1)} disabled={page + 1 >= totalPages}>Next</Button>
+    </div>
+  );
+}
+
+
+
+===== FILE: src\components\Spinner.tsx =====
+export function Spinner({ label }: { label?: string }) {
+  return (
+    <div className="loading">
+      <div className="spinner"></div>
+      {label && <span>{label}</span>}
+    </div>
+  );
+}
+
+
+
+===== FILE: src\components\Table.tsx =====
+import type { ReactNode } from "react";
+
+export interface Column<T> {
+  header: string;
+  render: (row: T) => ReactNode;
+  label?: string; // for mobile "data-label"
+}
+
+interface TableProps<T> {
+  columns: Column<T>[];
+  rows: T[];
+  rowKey: (row: T) => string | number;
+  rowClassName?: (row: T) => string;
+}
+
+export function Table<T>({ columns, rows, rowKey, rowClassName }: TableProps<T>) {
+  return (
+    <div className="table-wrapper">
+      <table>
+        <thead>
+          <tr>
+            {columns.map((c, i) => <th key={i}>{c.header}</th>)}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={rowKey(row)} className={rowClassName ? rowClassName(row) : ""}>
+              {columns.map((c, i) => (
+                <td key={i} data-label={c.label ?? c.header}>{c.render(row)}</td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+
+
+
+===== FILE: src\components\Toast.tsx =====
+import { createContext, useCallback, useContext, useState } from "react";
+import type { ReactNode } from "react";
+
+type ToastKind = "success" | "error" | "info";
+interface ToastItem { id: number; kind: ToastKind; message: string; }
+
+interface ToastContextValue {
+  success: (message: string) => void;
+  error: (message: string) => void;
+  info: (message: string) => void;
+}
+
+const ToastContext = createContext<ToastContextValue | undefined>(undefined);
+
+export function ToastProvider({ children }: { children: ReactNode }) {
+  const [items, setItems] = useState<ToastItem[]>([]);
+
+  const add = useCallback((kind: ToastKind, message: string) => {
+    const id = Date.now() + Math.random();
+    setItems((prev) => [...prev, { id, kind, message }]);
+    setTimeout(() => setItems((prev) => prev.filter((t) => t.id !== id)), 4000);
+  }, []);
+
+  return (
+    <ToastContext.Provider value={{
+      success: (m) => add("success", m),
+      error: (m) => add("error", m),
+      info: (m) => add("info", m),
+    }}>
+      {children}
+      <div className="toast-container">
+        {items.map((t) => (
+          <div key={t.id} className={`toast ${t.kind}`}>{t.message}</div>
+        ))}
+      </div>
+    </ToastContext.Provider>
+  );
+}
+
+export function useToast(): ToastContextValue {
+  const ctx = useContext(ToastContext);
+  if (!ctx) throw new Error("useToast must be used inside ToastProvider");
+  return ctx;
+}
+
+export default ToastProvider;
+
+
+
+===== FILE: src\i18n\en.ts =====
+export const strings = {
+  gate: {
+    identityVerified: "I checked the ID card / identity document",
+    identifierConfirmed: "Physical serial / asset tag matches the record",
+    authorizationVerified: "I inspected the paper authorization",
+  },
+  blockReason: {
+    RECORD_NOT_FOUND: "The material record was not found.",
+    RECORD_INACTIVE: "The material record is deactivated.",
+    NOT_APPROVED: "The material record is not approved yet.",
+    LIFECYCLE_RESTRICTED: "The material's lifecycle status blocks movement.",
+    IDENTIFIER_MISMATCH: "The physical identifier does not match the material record.",
+    OWNER_MISMATCH: "The presenter is not the recorded owner.",
+    ALREADY_INSIDE: "This material is already INSIDE the university.",
+    ALREADY_OUTSIDE: "This material is already OUTSIDE the university.",
+  },
+} as const;
+
+
+
+===== FILE: src\i18n\index.ts =====
+export { strings as t } from "./en";
+
+
+
+===== FILE: src\layout\Layout.tsx =====
+import { NavLink, Outlet } from "react-router-dom";
+import { useAuth } from "@/auth/AuthContext";
+
+export function Layout() {
+  const { user, logout } = useAuth();
+
+  return (
+    <div className="app-shell">
+      <aside className="sidebar">
+        <div className="brand">UGSMCS</div>
+        <nav>
+          <NavLink to="/dashboard" className={({ isActive }) => isActive ? "active" : ""}>
+            Dashboard
+          </NavLink>
+          <div style={{ padding: "12px 20px", fontSize: 11, color: "#64748b", textTransform: "uppercase", letterSpacing: 0.5 }}>
+            Gate Operations
+          </div>
+          <NavLink to="/persons" className={({ isActive }) => isActive ? "active" : ""}>Persons</NavLink>
+          <NavLink to="/materials" className={({ isActive }) => isActive ? "active" : ""}>Materials</NavLink>
+          <NavLink to="/gate" className={({ isActive }) => isActive ? "active" : ""}>Gate entry / exit</NavLink>
+          <NavLink to="/history" className={({ isActive }) => isActive ? "active" : ""}>History</NavLink>
+          {user?.role === "ADMINISTRATOR" && (
+            <>
+              <div style={{ padding: "12px 20px", fontSize: 11, color: "#64748b", textTransform: "uppercase", letterSpacing: 0.5 }}>
+                Administration
+              </div>
+              <NavLink to="/admin/users" className={({ isActive }) => isActive ? "active" : ""}>Security Officers</NavLink>
+              <NavLink to="/admin/categories" className={({ isActive }) => isActive ? "active" : ""}>Categories</NavLink>
+              <NavLink to="/admin/authorization" className={({ isActive }) => isActive ? "active" : ""}>Authorization Rules</NavLink>
+              <NavLink to="/admin/pending" className={({ isActive }) => isActive ? "active" : ""}>Pending Approvals</NavLink>
+              <NavLink to="/admin/audit" className={({ isActive }) => isActive ? "active" : ""}>Audit Log</NavLink>
+            </>
+          )}
+        </nav>
+      </aside>
+
+      <div className="main">
+        <header className="topbar">
+          <span style={{ fontSize: 14, color: "#64748b" }}>
+            {user?.role === "ADMINISTRATOR" ? "Administrator" : "Security Officer"}
+          </span>
+          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+            <span style={{ fontSize: 14, fontWeight: 600 }}>{user?.username}</span>
+            <button onClick={logout}>Log out</button>
+          </div>
+        </header>
+        <main className="content">
+          <Outlet />
+        </main>
+      </div>
+    </div>
+  );
+}
+
+export default Layout;
+
+
+
+===== FILE: src\pages\admin\AuditLogPage.tsx =====
+import { useEffect, useState } from "react";
+import { listAuditLogs } from "@/api/audit";
+import type { AuditLogEntry } from "@/types/api";
+import { Card } from "@/components/Card";
+import { Button } from "@/components/Button";
+import { Table } from "@/components/Table";
+import type { Column } from "@/components/Table";
+import { Badge } from "@/components/Badge";
+import { Pagination } from "@/components/Pagination";
+import { EmptyState } from "@/components/EmptyState";
+import { useToast } from "@/components/Toast";
+
+export function AuditLogPage() {
+  const [rows, setRows] = useState<AuditLogEntry[]>([]);
+  const [page, setPage] = useState(0);
+  const [totalPages, setTotalPages] = useState(0);
+  const [totalElements, setTotalElements] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const toast = useToast();
+
+  async function load(p = 0) {
+    setLoading(true);
+    try {
+      const res = await listAuditLogs(p, 50);
+      setRows(res.content);
+      setPage(res.number);
+      setTotalPages(res.totalPages);
+      setTotalElements(res.totalElements);
+    } catch (e: any) { toast.error(e?.message ?? "Failed to load audit log"); }
+    finally { setLoading(false); }
+  }
+  useEffect(() => { load(0); /* eslint-disable-next-line */ }, []);
+
+  const columns: Column<AuditLogEntry>[] = [
+    { header: "When", render: (a) => new Date(a.actionDate).toLocaleString() },
+    { header: "User", render: (a) => <strong>{a.username}</strong> },
+    { header: "Action", render: (a) => <Badge value="INFO" label={a.actionType} /> },
+    { header: "Record", render: (a) => `${a.affectedRecord} #${a.recordId ?? "?"}` },
+    { header: "Change", render: (a) => (a.oldValue || a.newValue) ? `${a.oldValue ?? "?"} ? ${a.newValue ?? "?"}` : "?" },
+    { header: "Notes", render: (a) => a.description ?? "?" },
+  ];
+
+  return (
+    <div>
+      <Card title="Audit Log" actions={<Button onClick={() => load(page)} loading={loading}>Refresh</Button>}>
+        {loading ? <div className="loading"><div className="spinner"></div>Loading...</div>
+         : rows.length === 0 ? <EmptyState title="No audit entries" description="Important changes are recorded here." />
+         : <>
+            <Table columns={columns} rows={rows} rowKey={(a) => a.id} />
+            <Pagination page={page} totalPages={totalPages} onPageChange={load} totalElements={totalElements} />
+           </>}
+      </Card>
+    </div>
+  );
+}
+
+export default AuditLogPage;
+
+
+
+===== FILE: src\pages\admin\AuthorizationAdminPage.tsx =====
+import { useEffect, useState } from "react";
+import { listRules, setRule } from "@/api/rules";
+import type { AuthorizationRule } from "@/types/api";
+import { Card } from "@/components/Card";
+import { Table } from "@/components/Table";
+import type { Column } from "@/components/Table";
+import { Badge } from "@/components/Badge";
+import { EmptyState } from "@/components/EmptyState";
+import { useToast } from "@/components/Toast";
+
+export function AuthorizationAdminPage() {
+  const [rows, setRows] = useState<AuthorizationRule[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [busyId, setBusyId] = useState<number | null>(null);
+  const toast = useToast();
+
+  async function load() {
+    setLoading(true);
+    try { setRows(await listRules()); }
+    catch (e: any) { toast.error(e?.message ?? "Failed to load rules"); }
+    finally { setLoading(false); }
+  }
+  useEffect(() => { load(); /* eslint-disable-next-line */ }, []);
+
+  async function toggle(rule: AuthorizationRule) {
+    setBusyId(rule.categoryId);
+    try {
+      const updated = await setRule(rule.categoryId, { authorizationRequired: !rule.authorizationRequired });
+      setRows((prev) => prev.map((r) => (r.categoryId === updated.categoryId ? updated : r)));
+      toast.success(`Authorization ${updated.authorizationRequired ? "required" : "not required"} for ${rule.categoryName}`);
+    } catch (e: any) { toast.error(e?.message ?? "Update failed"); }
+    finally { setBusyId(null); }
+  }
+
+  const columns: Column<AuthorizationRule>[] = [
+    { header: "Category", render: (r) => <strong>{r.categoryName}</strong> },
+    { header: "Authorization required?", render: (r) => (
+        <Badge value={r.authorizationRequired ? "ACTIVE" : "DISABLED"} label={r.authorizationRequired ? "REQUIRED" : "NOT REQUIRED"} />
+      ) },
+    { header: "Actions", render: (r) => (
+        <button className="btn" disabled={busyId === r.categoryId} onClick={() => toggle(r)}>
+          {busyId === r.categoryId ? "Updating?" : r.authorizationRequired ? "Remove requirement" : "Require authorization"}
+        </button>
+      ) },
+  ];
+
+  return (
+    <div>
+      <Card title="Authorization Rules">
+        <p style={{ color: "var(--color-text-muted)", marginTop: 0 }}>
+          Toggle whether a material category requires a verified paper authorization before it can be taken out of the university (FR-3.9.*).
+        </p>
+        {loading ? <div className="loading"><div className="spinner"></div>Loading...</div>
+         : rows.length === 0 ? <EmptyState title="No categories" description="Create a category first." />
+         : <Table columns={columns} rows={rows} rowKey={(r) => r.categoryId} />}
+      </Card>
+    </div>
+  );
+}
+
+export default AuthorizationAdminPage;
+
+
+
+===== FILE: src\pages\admin\CategoriesAdminPage.tsx =====
+import { useEffect, useState } from "react";
+import { listCategories, createCategory, updateCategory } from "@/api/categories";
+import type { Category } from "@/types/api";
+import { Card } from "@/components/Card";
+import { Button } from "@/components/Button";
+import { Input } from "@/components/Input";
+import { Field } from "@/components/Field";
+import { Table } from "@/components/Table";
+import type { Column } from "@/components/Table";
+import { Badge } from "@/components/Badge";
+import { Modal } from "@/components/Modal";
+import { EmptyState } from "@/components/EmptyState";
+import { useToast } from "@/components/Toast";
+
+export function CategoriesAdminPage() {
+  const [rows, setRows] = useState<Category[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [editing, setEditing] = useState<Category | null>(null);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
+  const [active, setActive] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const toast = useToast();
+
+  async function load() {
+    setLoading(true);
+    try { setRows(await listCategories()); }
+    catch (e: any) { toast.error(e?.message ?? "Failed to load categories"); }
+    finally { setLoading(false); }
+  }
+  useEffect(() => { load(); /* eslint-disable-next-line */ }, []);
+
+  function openCreate() {
+    setEditing(null);
+    setName(""); setDescription(""); setActive(true);
+    setCreateOpen(true);
+  }
+
+  function openEdit(c: Category) {
+    setEditing(c);
+    setName(c.name); setDescription(c.description ?? ""); setActive(c.active);
+    setCreateOpen(true);
+  }
+
+  async function submit() {
+    setBusy(true);
+    try {
+      const payload = { name: name.trim(), description: description.trim() || null, active };
+      if (editing) await updateCategory(editing.id, payload);
+      else await createCategory(payload);
+      toast.success(editing ? "Updated" : "Created");
+      setCreateOpen(false);
+      await load();
+    } catch (e: any) { toast.error(e?.message ?? "Save failed"); }
+    finally { setBusy(false); }
+  }
+
+  const columns: Column<Category>[] = [
+    { header: "Name", render: (c) => <strong>{c.name}</strong> },
+    { header: "Description", render: (c) => c.description ?? "?" },
+    { header: "Status", render: (c) => <Badge value={c.active ? "ACTIVE" : "DISABLED"} /> },
+    { header: "Actions", render: (c) => (
+      <div style={{ display: "flex", gap: 6 }}>
+        <Button size="sm" onClick={() => openEdit(c)}>Edit</Button>
+      </div>
+    ) },
+  ];
+
+  return (
+    <div>
+      <Card
+        title="Material Categories"
+        actions={<Button variant="primary" onClick={openCreate}>New category</Button>}
+      >
+        {loading ? <div className="loading"><div className="spinner"></div>Loading...</div>
+         : rows.length === 0 ? <EmptyState title="No categories" description="Create a category to classify materials." />
+         : <Table columns={columns} rows={rows} rowKey={(c) => c.id} />}
+      </Card>
+
+      <Modal
+        open={createOpen}
+        onClose={() => setCreateOpen(false)}
+        title={editing ? "Edit category" : "New category"}
+        footer={<>
+          <Button onClick={() => setCreateOpen(false)}>Cancel</Button>
+          <Button variant="primary" disabled={!name.trim() || busy} loading={busy} onClick={submit}>{editing ? "Save" : "Create"}</Button>
+        </>}
+      >
+        <Field label="Name" required><Input value={name} onChange={(e) => setName(e.target.value)} autoFocus /></Field>
+        <Field label="Description"><Input value={description} onChange={(e) => setDescription(e.target.value)} /></Field>
+        <label className="checkbox-label">
+          <input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} />
+          <span>Active</span>
+        </label>
+      </Modal>
+    </div>
+  );
+}
+
+export default CategoriesAdminPage;
+
+
+
+===== FILE: src\pages\admin\EntitiesAdminPage.tsx =====
+import { useEffect, useState } from "react";
+import { listEntities, createEntity } from "@/api/entities";
+import type { ResponsibleEntity } from "@/types/api";
+import { Card } from "@/components/Card";
+import { Button } from "@/components/Button";
+import { Input } from "@/components/Input";
+import { Field } from "@/components/Field";
+import { Table } from "@/components/Table";
+import type { Column } from "@/components/Table";
+import { Badge } from "@/components/Badge";
+import { Modal } from "@/components/Modal";
+import { EmptyState } from "@/components/EmptyState";
+import { useToast } from "@/components/Toast";
+
+export function EntitiesAdminPage() {
+  const [rows, setRows] = useState<ResponsibleEntity[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
+  const [busy, setBusy] = useState(false);
+  const toast = useToast();
+
+  async function load() {
+    setLoading(true);
+    try { setRows(await listEntities()); }
+    catch (e: any) { toast.error(e?.message ?? "Failed to load entities"); }
+    finally { setLoading(false); }
+  }
+  useEffect(() => { load(); /* eslint-disable-next-line */ }, []);
+
+  async function submit() {
+    setBusy(true);
+    try {
+      await createEntity({ name: name.trim(), description: description.trim() || null });
+      toast.success("Entity created");
+      setCreateOpen(false); setName(""); setDescription("");
+      await load();
+    } catch (e: any) { toast.error(e?.message ?? "Create failed"); }
+    finally { setBusy(false); }
+  }
+
+  const columns: Column<ResponsibleEntity>[] = [
+    { header: "Name", render: (e) => <strong>{e.name}</strong> },
+    { header: "Description", render: (e) => e.description ?? "?" },
+    { header: "Status", render: (e) => <Badge value={e.active ? "ACTIVE" : "DISABLED"} /> },
+  ];
+
+  return (
+    <div>
+      <Card title="Responsible Entities"
+        actions={<Button variant="primary" onClick={() => setCreateOpen(true)}>New entity</Button>}>
+        {loading ? <div className="loading"><div className="spinner"></div>Loading...</div>
+         : rows.length === 0 ? <EmptyState title="No entities" description="Add departments or other entities that own university material." />
+         : <Table columns={columns} rows={rows} rowKey={(e) => e.id} />}
+      </Card>
+
+      <Modal open={createOpen} onClose={() => setCreateOpen(false)} title="New responsible entity"
+        footer={<>
+          <Button onClick={() => setCreateOpen(false)}>Cancel</Button>
+          <Button variant="primary" disabled={!name.trim() || busy} loading={busy} onClick={submit}>Create</Button>
+        </>}>
+        <Field label="Name" required><Input value={name} onChange={(e) => setName(e.target.value)} autoFocus /></Field>
+        <Field label="Description"><Input value={description} onChange={(e) => setDescription(e.target.value)} /></Field>
+      </Modal>
+    </div>
+  );
+}
+
+export default EntitiesAdminPage;
+
+
+
+===== FILE: src\pages\admin\PendingMaterialsPage.tsx =====
+import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
+import { searchMaterials, approveMaterial, rejectMaterial } from "@/api/materials";
+import type { Material } from "@/types/api";
+import { Card } from "@/components/Card";
+import { Button } from "@/components/Button";
+import { Table } from "@/components/Table";
+import type { Column } from "@/components/Table";
+import { Badge } from "@/components/Badge";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { EmptyState } from "@/components/EmptyState";
+import { useToast } from "@/components/Toast";
+
+export function PendingMaterialsPage() {
+  const [rows, setRows] = useState<Material[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [confirmReject, setConfirmReject] = useState<Material | null>(null);
+  const toast = useToast();
+
+  async function load() {
+    setLoading(true);
+    try { setRows(await searchMaterials(undefined, "PENDING")); }
+    catch (e: any) { toast.error(e?.message ?? "Failed to load pending materials"); }
+    finally { setLoading(false); }
+  }
+  useEffect(() => { load(); /* eslint-disable-next-line */ }, []);
+
+  async function doApprove(m: Material) {
+    try {
+      await approveMaterial(m.id);
+      toast.success(`Approved ${m.brand} ${m.model}`);
+      await load();
+    } catch (e: any) { toast.error(e?.message ?? "Approve failed"); }
+  }
+  async function doReject(m: Material) {
+    try {
+      await rejectMaterial(m.id);
+      toast.success(`Rejected ${m.brand} ${m.model}`);
+      setConfirmReject(null);
+      await load();
+    } catch (e: any) { toast.error(e?.message ?? "Reject failed"); }
+  }
+
+  const columns: Column<Material>[] = [
+    { header: "Material", render: (m) => <Link to={`/materials/${m.id}`}><strong>{m.brand} {m.model}</strong></Link> },
+    { header: "Serial / asset", render: (m) => m.serialNumber ?? m.assetTag ?? m.alternativeDescription ?? "?" },
+    { header: "Owner", render: (m) => m.personName ?? m.entityName ?? "?" },
+    { header: "Ownership", render: (m) => m.ownershipType.replace("_", " ") },
+    { header: "Status", render: (m) => <Badge value={m.approvalStatus} /> },
+    { header: "Actions", render: (m) => (
+        <div style={{ display: "flex", gap: 6 }}>
+          <Button size="sm" variant="primary" onClick={() => doApprove(m)}>Approve</Button>
+          <Button size="sm" variant="danger" onClick={() => setConfirmReject(m)}>Reject</Button>
+        </div>
+      ) },
+  ];
+
+  return (
+    <div>
+      <Card title="Pending Material Approvals">
+        <p style={{ color: "var(--color-text-muted)", marginTop: 0 }}>
+          University-owned records and records without a serial/asset tag require an Administrator approval before they can be used at the gate (FR-3.4.23).
+        </p>
+        {loading ? <div className="loading"><div className="spinner"></div>Loading...</div>
+         : rows.length === 0 ? <EmptyState title="Nothing pending" description="No material records are waiting for approval." />
+         : <Table columns={columns} rows={rows} rowKey={(m) => m.id} />}
+      </Card>
+
+      <ConfirmDialog open={!!confirmReject} onClose={() => setConfirmReject(null)} onConfirm={() => doReject(confirmReject!)}
+        title="Reject material"
+        message={`Reject ${confirmReject?.brand} ${confirmReject?.model}? The record will be marked REJECTED.`}
+        confirmLabel="Reject" danger />
+    </div>
+  );
+}
+
+export default PendingMaterialsPage;
+
+
+
+===== FILE: src\pages\admin\UsersAdminPage.tsx =====
+import { useEffect, useState } from "react";
+import { listUsers, createUser, setUserStatus, resetUserPassword } from "@/api/users";
+import type { User, AccountStatus } from "@/types/api";
+import { Card } from "@/components/Card";
+import { Button } from "@/components/Button";
+import { Input } from "@/components/Input";
+import { Field } from "@/components/Field";
+import { Table } from "@/components/Table";
+import type { Column } from "@/components/Table";
+import { Badge } from "@/components/Badge";
+import { Modal } from "@/components/Modal";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { EmptyState } from "@/components/EmptyState";
+import { useToast } from "@/components/Toast";
+
+export function UsersAdminPage() {
+  const [rows, setRows] = useState<User[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [username, setUsername] = useState("");
+  const [fullName, setFullName] = useState("");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [confirmDisable, setConfirmDisable] = useState<User | null>(null);
+  const [confirmEnable, setConfirmEnable] = useState<User | null>(null);
+  const [resetFor, setResetFor] = useState<User | null>(null);
+  const [newPw, setNewPw] = useState("");
+  const toast = useToast();
+
+  async function load() {
+    setLoading(true);
+    try { setRows(await listUsers()); }
+    catch (e: any) { toast.error(e?.message ?? "Failed to load users"); }
+    finally { setLoading(false); }
+  }
+
+  useEffect(() => { load(); /* eslint-disable-next-line */ }, []);
+
+  async function onCreate() {
+    setBusy(true);
+    try {
+      await createUser({ username: username.trim(), fullName: fullName.trim(), password });
+      toast.success("Officer created");
+      setCreateOpen(false);
+      setUsername(""); setFullName(""); setPassword("");
+      await load();
+    } catch (e: any) { toast.error(e?.message ?? "Create failed"); }
+    finally { setBusy(false); }
+  }
+
+  async function toggleStatus(user: User, next: AccountStatus) {
+    try {
+      await setUserStatus(user.id, { status: next });
+      toast.success(`Account ${next === "ACTIVE" ? "enabled" : "disabled"}`);
+      await load();
+    } catch (e: any) { toast.error(e?.message ?? "Status change failed"); }
+  }
+
+  async function doReset() {
+    if (!resetFor) return;
+    if (newPw.length < 8) { toast.error("Password must be at least 8 characters"); return; }
+    try {
+      await resetUserPassword(resetFor.id, { newPassword: newPw });
+      toast.success("Password reset ? user must change at next login");
+      setResetFor(null); setNewPw("");
+    } catch (e: any) { toast.error(e?.message ?? "Reset failed"); }
+  }
+
+  const columns: Column<User>[] = [
+    { header: "Username", render: (u) => <strong>{u.username}</strong> },
+    { header: "Full name", render: (u) => u.fullName },
+    { header: "Role", render: (u) => <Badge value={u.role} /> },
+    { header: "Status", render: (u) => <Badge value={u.accountStatus} /> },
+    { header: "Must change pw", render: (u) => (u.mustChangePassword ? "Yes" : "No") },
+    { header: "Actions", render: (u) => (
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+          {u.role !== "ADMINISTRATOR" && (
+            <>
+              {u.accountStatus === "ACTIVE" ? (
+                <Button size="sm" variant="danger" onClick={() => setConfirmDisable(u)}>Disable</Button>
+              ) : (
+                <Button size="sm" onClick={() => setConfirmEnable(u)}>Enable</Button>
+              )}
+              <Button size="sm" onClick={() => { setResetFor(u); setNewPw(""); }}>Reset password</Button>
+            </>
+          )}
+        </div>
+      ) },
+  ];
+
+  return (
+    <div>
+      <Card
+        title="Security Officers"
+        actions={<Button variant="primary" onClick={() => setCreateOpen(true)}>New officer</Button>}
+      >
+        {loading ? <div className="loading"><div className="spinner"></div>Loading...</div>
+         : rows.length === 0 ? <EmptyState title="No users" description="Create the first Security Officer." />
+         : <Table columns={columns} rows={rows} rowKey={(u) => u.id} />}
+      </Card>
+
+      <Modal
+        open={createOpen}
+        onClose={() => setCreateOpen(false)}
+        title="Create Security Officer"
+        footer={<>
+          <Button onClick={() => setCreateOpen(false)}>Cancel</Button>
+          <Button variant="primary" disabled={!username.trim() || !fullName.trim() || password.length < 8 || busy} loading={busy} onClick={onCreate}>Create</Button>
+        </>}
+      >
+        <Field label="Username" required><Input value={username} onChange={(e) => setUsername(e.target.value)} autoFocus /></Field>
+        <Field label="Full name" required><Input value={fullName} onChange={(e) => setFullName(e.target.value)} /></Field>
+        <Field label="Initial password" required hint="Minimum 8 characters">
+          <Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} />
+        </Field>
+      </Modal>
+
+      <ConfirmDialog open={!!confirmDisable} onClose={() => setConfirmDisable(null)} onConfirm={() => { toggleStatus(confirmDisable!, "DISABLED"); setConfirmDisable(null); }}
+        title="Disable account" message={`Disable ${confirmDisable?.username}? They will no longer be able to log in.`} confirmLabel="Disable" danger />
+
+      <ConfirmDialog open={!!confirmEnable} onClose={() => setConfirmEnable(null)} onConfirm={() => { toggleStatus(confirmEnable!, "ACTIVE"); setConfirmEnable(null); }}
+        title="Enable account" message={`Re-enable ${confirmEnable?.username}?`} confirmLabel="Enable" />
+
+      <Modal open={!!resetFor} onClose={() => { setResetFor(null); setNewPw(""); }}
+        title={`Reset password ? ${resetFor?.username}`}
+        footer={<>
+          <Button onClick={() => { setResetFor(null); setNewPw(""); }}>Cancel</Button>
+          <Button variant="primary" disabled={newPw.length < 8} onClick={doReset}>Reset password</Button>
+        </>}
+      >
+        <Field label="New password" required hint="Minimum 8 characters. The user must change it at next login.">
+          <Input type="password" value={newPw} onChange={(e) => setNewPw(e.target.value)} autoFocus />
+        </Field>
+      </Modal>
+    </div>
+  );
+}
+
+export default UsersAdminPage;
+
+
+
+===== FILE: src\pages\gate\GatePage.tsx =====
+import { useState } from "react";
+import { recordEntry, recordExit } from "@/api/gate";
+import { searchPersons, personPhotoUrl } from "@/api/persons";
+import { listByPerson as listMaterialsByPerson } from "@/api/materials";
+import { listByPerson as listHistoryByPerson } from "@/api/transactions";
+import type { Person, Material, Transaction, GateRequest, GateResult } from "@/types/api";
+import { ApiError, isAuthorizationRequired } from "@/api/errors";
+import { Card } from "@/components/Card";
+import { Button } from "@/components/Button";
+import { Input } from "@/components/Input";
+import { Field } from "@/components/Field";
+import { Badge } from "@/components/Badge";
+import { Spinner } from "@/components/Spinner";
+import { useToast } from "@/components/Toast";
+import { t } from "@/i18n";
+
+type Mode = "choose" | "entry" | "exit";
+
+export function GatePage() {
+  const [mode, setMode] = useState<Mode>("choose");
+  if (mode === "choose") {
+    return (
+      <div>
+        <Card title="Gate operations">
+          <p style={{ color: "var(--color-text-muted)", marginBottom: 24 }}>
+            Choose the movement. You will identify the person first; the system shows their materials.
+          </p>
+          <div style={{ display: "flex", gap: 16, flexWrap: "wrap" }}>
+            <Button variant="primary" size="lg" onClick={() => setMode("entry")}>Record entry</Button>
+            <Button variant="primary" size="lg" onClick={() => setMode("exit")}>Record exit</Button>
+          </div>
+        </Card>
+      </div>
+    );
+  }
+  return <GateFlow type={mode === "entry" ? "ENTRY" : "EXIT"} onDone={() => setMode("choose")} />;
+}
+
+function GateFlow({ type, onDone }: { type: "ENTRY" | "EXIT"; onDone: () => void }) {
+  const toast = useToast();
+  const [step, setStep] = useState<1 | 2 | 3 | 4 | 5>(1);
+  const [person, setPerson] = useState<Person | null>(null);
+  const [materials, setMaterials] = useState<Material[]>([]);
+  const [history, setHistory] = useState<Transaction[]>([]);
+  const [material, setMaterial] = useState<Material | null>(null);
+  const [identityVerified, setIdentityVerified] = useState(false);
+  const [identifierConfirmed, setIdentifierConfirmed] = useState(false);
+  const [authorizationVerified, setAuthorizationVerified] = useState(false);
+  const [authorizationDocumentNumber, setAuthorizationDocumentNumber] = useState("");
+  const [notes, setNotes] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<GateResult | null>(null);
+  const [needsAuthorization, setNeedsAuthorization] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  function resetFlow() {
+    setStep(1); setPerson(null); setMaterials([]); setHistory([]); setMaterial(null);
+    setIdentityVerified(false); setIdentifierConfirmed(false);
+    setAuthorizationVerified(false); setAuthorizationDocumentNumber("");
+    setNotes(""); setResult(null); setNeedsAuthorization(false); setAuthError(null);
+  }
+
+  async function submit() {
+    if (!material || !person) return;
+    const request: GateRequest = {
+      materialId: material.id, personId: person.id, entityId: null, carrierPersonId: null,
+      identityVerified, identifierConfirmed,
+      authorizationVerified: needsAuthorization ? authorizationVerified : null,
+      authorizationDocumentNumber: needsAuthorization ? authorizationDocumentNumber.trim() || null : null,
+      notes: notes.trim() || null,
+    };
+    setBusy(true); setAuthError(null);
+    try {
+      const r = type === "ENTRY" ? await recordEntry(request) : await recordExit(request);
+      setResult(r); setStep(5);
+    } catch (e) {
+      if (e instanceof ApiError) {
+        if (isAuthorizationRequired(e)) {
+          setNeedsAuthorization(true);
+          setAuthError("This exit requires a verified paper authorization. Inspect the paper document, tick the box and enter the document number, then resubmit.");
+          setStep(4);
+        } else if (e.status === 409 && e.body) {
+          setResult(e.body as unknown as GateResult); setStep(5);
+        } else {
+          toast.error(e.message);
+        }
+      } else {
+        toast.error("Request failed");
+      }
+    } finally { setBusy(false); }
+  }
+
+  return (
+    <div>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
+        <h2 style={{ margin: 0 }}>{type === "ENTRY" ? "Record entry" : "Record exit"}</h2>
+        <a href="#" onClick={(e) => { e.preventDefault(); onDone(); }} className="btn btn-ghost">? Back</a>
+      </div>
+
+      {step === 1 && (
+        <PersonFirstStep onIdentified={async (p) => {
+          setPerson(p); setIdentityVerified(false);
+          try {
+            const [mats, hist] = await Promise.all([
+              listMaterialsByPerson(p.id).catch(() => []),
+              listHistoryByPerson(p.id, 0, 5).catch(() => []),
+            ]);
+            setMaterials(mats); setHistory(hist);
+          } catch { /* ignore */ }
+          setStep(2);
+        }} />
+      )}
+
+      {step === 2 && person && (
+        <Card title={`Presenting: ${person.fullName}`}>
+          <div style={{ display: "flex", gap: 16, alignItems: "flex-start" }}>
+            {person.hasPhoto && (
+              <img src={personPhotoUrl(person.id)} alt="Person" style={{ width: 120, height: 120, objectFit: "cover", borderRadius: 8, border: "1px solid var(--color-border)" }} />
+            )}
+            <div style={{ flex: 1 }}>
+              <div className="info-banner" style={{ marginTop: 0 }}>
+                <strong>{person.fullName}</strong> ({person.personType})
+                ? {person.identificationNumber ?? person.guestId}
+                {person.phone && <> ? {person.phone}</>}
+              </div>
+            </div>
+          </div>
+
+          <h3 style={{ marginTop: 20 }}>Materials owned by this person</h3>
+          {materials.length === 0 ? (
+            <p style={{ color: "var(--color-text-muted)" }}>No materials registered under this person.</p>
+          ) : (
+            <div style={{ display: "grid", gap: 8 }}>
+              {materials.map((m) => (
+                <button key={m.id} className="btn"
+                  style={{ textAlign: "left", justifyContent: "flex-start", padding: 12, height: "auto", flexDirection: "column", alignItems: "flex-start",
+                    borderColor: material?.id === m.id ? "var(--color-primary)" : undefined }}
+                  onClick={() => setMaterial(m)}>
+                  <div style={{ fontWeight: 600 }}>{m.brand} {m.model}</div>
+                  <div style={{ fontSize: 13, color: "var(--color-text-muted)" }}>
+                    {m.serialNumber && `SN: ${m.serialNumber}`}
+                    {m.serialNumber && m.assetTag && " ? "}
+                    {m.assetTag && `Asset: ${m.assetTag}`}
+                  </div>
+                  <div style={{ marginTop: 4, display: "flex", gap: 4, flexWrap: "wrap" }}>
+                    <Badge value={m.currentStatus} />
+                    <Badge value={m.approvalStatus} />
+                    {m.lifecycleStatus !== "ACTIVE" && <Badge value={m.lifecycleStatus} />}
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {history.length > 0 && (
+            <>
+              <h3 style={{ marginTop: 20 }}>Recent movements</h3>
+              <ul style={{ fontSize: 13, color: "var(--color-text-muted)" }}>
+                {history.map((t) => (
+                  <li key={t.id}>
+                    {new Date(t.transactionTime).toLocaleString()} ? {t.type} {t.status}
+                    {t.blockReason && ` (${t.blockReason})`}
+                    {t.material && ` ? ${t.material}`}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+
+          <div style={{ marginTop: 16 }}>
+            <label className="checkbox-label">
+              <input type="checkbox" checked={identityVerified} onChange={(e) => setIdentityVerified(e.target.checked)} />
+              <span>{t.gate.identityVerified}</span>
+            </label>
+          </div>
+
+          <div style={{ display: "flex", gap: 8, marginTop: 20 }}>
+            <Button onClick={resetFlow}>Cancel</Button>
+            <Button variant="primary" disabled={!identityVerified || !material} onClick={() => setStep(3)}>Next</Button>
+          </div>
+        </Card>
+      )}
+
+      {step === 3 && material && (
+        <Card title="Confirm the physical identifier">
+          <div className="info-banner" style={{ marginTop: 0, marginBottom: 16 }}>
+            Confirm the serial number or asset tag matches the record.
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 12, marginBottom: 16 }}>
+            <div><div className="form-label">Serial number</div><strong style={{ fontSize: 20 }}>{material.serialNumber ?? "?"}</strong></div>
+            <div><div className="form-label">Asset tag</div><strong style={{ fontSize: 20 }}>{material.assetTag ?? "?"}</strong></div>
+            <div><div className="form-label">Alternative description</div><strong>{material.alternativeDescription ?? "?"}</strong></div>
+          </div>
+          <label className="checkbox-label">
+            <input type="checkbox" checked={identifierConfirmed} onChange={(e) => setIdentifierConfirmed(e.target.checked)} />
+            <span>{t.gate.identifierConfirmed}</span>
+          </label>
+          <Field label="Notes (optional)"><Input value={notes} onChange={(e) => setNotes(e.target.value)} /></Field>
+          <div style={{ display: "flex", gap: 8, marginTop: 20 }}>
+            <Button onClick={() => setStep(2)}>Back</Button>
+            <Button variant="primary" disabled={!identifierConfirmed || busy} loading={busy} onClick={submit}>
+              {type === "ENTRY" ? "Record entry" : "Record exit"}
+            </Button>
+          </div>
+        </Card>
+      )}
+
+      {step === 4 && material && (
+        <Card title="Paper authorization required">
+          <div className="warning-banner" style={{ marginTop: 0 }}>{authError}</div>
+          <label className="checkbox-label">
+            <input type="checkbox" checked={authorizationVerified} onChange={(e) => setAuthorizationVerified(e.target.checked)} />
+            <span>{t.gate.authorizationVerified}</span>
+          </label>
+          <Field label="Authorization document number" required>
+            <Input value={authorizationDocumentNumber} onChange={(e) => setAuthorizationDocumentNumber(e.target.value)} />
+          </Field>
+          <div style={{ display: "flex", gap: 8, marginTop: 20 }}>
+            <Button onClick={() => { setStep(3); setNeedsAuthorization(false); setAuthError(null); }}>Back</Button>
+            <Button variant="primary" disabled={!authorizationVerified || !authorizationDocumentNumber.trim() || busy} loading={busy} onClick={submit}>
+              Confirm exit with authorization
+            </Button>
+          </div>
+        </Card>
+      )}
+
+      {step === 5 && result && material && (
+        <GateResultView result={result} onNext={resetFlow} />
+      )}
+    </div>
+  );
+}
+
+function PersonFirstStep({ onIdentified }: { onIdentified: (p: Person) => void }) {
+  const [q, setQ] = useState("");
+  const [rows, setRows] = useState<Person[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [searched, setSearched] = useState(false);
+  const toast = useToast();
+
+  async function search() {
+    if (!q.trim()) { toast.error("Enter a name or ID"); return; }
+    setSearching(true); setSearched(true);
+    try { setRows(await searchPersons(q.trim())); }
+    catch (e: any) { toast.error(e?.message ?? "Search failed"); }
+    finally { setSearching(false); }
+  }
+
+  return (
+    <Card title="Step 1 ? Identify the person">
+      <p style={{ color: "var(--color-text-muted)", marginTop: 0 }}>
+        Type the Student ID, Staff ID, Guest ID, or name. Then select the person.
+      </p>
+      <form onSubmit={(e) => { e.preventDefault(); search(); }} style={{ display: "flex", gap: 8, marginBottom: 16, flexWrap: "wrap" }}>
+        <Input placeholder="Student ID / Staff ID / Guest ID / name" value={q} onChange={(e) => setQ(e.target.value)} style={{ flex: 1, minWidth: 240 }} autoFocus />
+        <Button type="submit" loading={searching}>Search</Button>
+      </form>
+      {searching ? <Spinner /> : !searched ? <p style={{ color: "var(--color-text-muted)" }}>Enter the ID and click Search.</p>
+        : rows.length === 0 ? <p style={{ color: "var(--color-text-muted)" }}>No person found.</p>
+        : <div style={{ display: "grid", gap: 8 }}>
+            {rows.map((p) => (
+              <button key={p.id} className="btn"
+                style={{ textAlign: "left", justifyContent: "flex-start", padding: 12, height: "auto", flexDirection: "column", alignItems: "flex-start" }}
+                onClick={() => onIdentified(p)}>
+                <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                  {p.hasPhoto && <img src={personPhotoUrl(p.id)} alt="" style={{ width: 48, height: 48, borderRadius: 24, objectFit: "cover" }} />}
+                  <div>
+                    <div style={{ fontWeight: 600 }}>{p.fullName}</div>
+                    <div style={{ fontSize: 13, color: "var(--color-text-muted)" }}>
+                      {p.personType} ? {p.identificationNumber ?? p.guestId}
+                    </div>
+                  </div>
+                </div>
+              </button>
+            ))}
+          </div>
+      }
+    </Card>
+  );
+}
+
+function GateResultView({ result, onNext }: { result: GateResult; onNext: () => void }) {
+  const isSuccess = result.status === "SUCCESS";
+  return (
+    <div>
+      <div className={`gate-result ${isSuccess ? "success" : "blocked"}`} role="status" aria-live="polite">
+        <h3>{isSuccess ? "? Movement recorded" : "Movement blocked"}</h3>
+        {!isSuccess && result.blockReason && <div className="reason"><strong>Reason:</strong> {t.blockReason[result.blockReason]}</div>}
+        {!isSuccess && result.message && <div className="reason">{result.message}</div>}
+        {result.currentStatus && <div className="status-line">Material status is now: <Badge value={result.currentStatus} /></div>}
+      </div>
+      <div style={{ marginTop: 20, display: "flex", gap: 12 }}>
+        <Button variant="primary" onClick={onNext}>Next transaction</Button>
+      </div>
+    </div>
+  );
+}
+
+export default GatePage;
+
+
+
+===== FILE: src\pages\history\HistoryPage.tsx =====
+import { useEffect, useState } from "react";
+import { listTransactions } from "@/api/transactions";
+import type { Transaction } from "@/types/api";
+import { Card } from "@/components/Card";
+import { Button } from "@/components/Button";
+import { Input } from "@/components/Input";
+import { Table } from "@/components/Table";
+import type { Column } from "@/components/Table";
+import { Badge } from "@/components/Badge";
+import { EmptyState } from "@/components/EmptyState";
+import { useToast } from "@/components/Toast";
+
+export function HistoryPage() {
+  const [rows, setRows] = useState<Transaction[]>([]);
+  const [q, setQ] = useState("");
+  const [loading, setLoading] = useState(false);
+  const toast = useToast();
+
+  async function load() {
+    setLoading(true);
+    try {
+      const res = await listTransactions(undefined, 0, 100);
+      const list = Array.isArray(res) ? res : res.content;
+      // client-side filter on q (material / person / entity / performedBy)
+      const filtered = q.trim()
+        ? list.filter((t) =>
+            [t.material, t.person, t.entity, t.performedBy, t.blockReason, t.notes]
+              .filter(Boolean)
+              .some((s) => String(s).toLowerCase().includes(q.trim().toLowerCase())),
+          )
+        : list;
+      setRows(filtered);
+    } catch (e: any) {
+      toast.error(e?.message ?? "Failed to load transactions");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => { load(); /* eslint-disable-next-line */ }, []);
+
+  const columns: Column<Transaction>[] = [
+    { header: "Date", render: (t) => new Date(t.transactionTime).toLocaleString() },
+    { header: "Material", render: (t) => t.material ?? `#${t.materialId ?? "?"}` },
+    { header: "Type", render: (t) => <Badge value={t.type} /> },
+    { header: "Status", render: (t) => <Badge value={t.status} /> },
+    { header: "Reason", render: (t) => t.blockReason ?? "?" },
+    { header: "Person / entity", render: (t) => t.person ?? t.entity ?? "?" },
+    { header: "By", render: (t) => t.performedBy },
+    { header: "Source", render: (t) => <Badge value={t.source} /> },
+  ];
+
+  return (
+    <div>
+      <Card
+        title="Transaction history"
+        actions={<Button onClick={load} loading={loading}>Refresh</Button>}
+      >
+        <form onSubmit={(e) => { e.preventDefault(); load(); }} style={{ display: "flex", gap: 8, marginBottom: 16 }}>
+          <Input
+            placeholder="Filter by material, person, entity, officer, reason?"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            style={{ flex: 1 }}
+          />
+          <Button type="submit" loading={loading}>Filter</Button>
+        </form>
+
+        {loading ? (
+          <div className="loading"><div className="spinner"></div>Loading...</div>
+        ) : rows.length === 0 ? (
+          <EmptyState title="No transactions found" description="Once gate movements are recorded they will appear here." />
+        ) : (
+          <Table
+            columns={columns}
+            rows={rows}
+            rowKey={(t) => t.id}
+            rowClassName={(t) => (t.status === "BLOCKED" ? "row-blocked" : "")}
+          />
+        )}
+      </Card>
+    </div>
+  );
+}
+
+export default HistoryPage;
+
+
+
+===== FILE: src\pages\materials\MaterialDetailPage.tsx =====
+import { useEffect, useState } from "react";
+import { useParams, Link } from "react-router-dom";
+import { getMaterial, approveMaterial, rejectMaterial, deactivateMaterial } from "@/api/materials";
+import { listTransactions } from "@/api/transactions";
+import type { Material, Transaction } from "@/types/api";
+import { Card } from "@/components/Card";
+import { Button } from "@/components/Button";
+import { Badge } from "@/components/Badge";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { Table } from "@/components/Table";
+import type { Column } from "@/components/Table";
+import { useToast } from "@/components/Toast";
+import { useAuth } from "@/auth/AuthContext";
+
+export function MaterialDetailPage() {
+  const { id } = useParams<{ id: string }>();
+  const toast = useToast();
+  const { user } = useAuth();
+  const [material, setMaterial] = useState<Material | null>(null);
+  const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [confirmReject, setConfirmReject] = useState(false);
+  const [confirmDeactivate, setConfirmDeactivate] = useState(false);
+
+  async function load() {
+    if (!id) return;
+    setLoading(true);
+    try {
+      const m = await getMaterial(Number(id));
+      setMaterial(m);
+      const tx = await listTransactions(Number(id), 0, 50);
+      setTransactions(Array.isArray(tx) ? tx : tx.content);
+    } catch (e: any) {
+      toast.error(e?.message ?? "Failed to load material");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => { load(); /* eslint-disable-next-line */ }, [id]);
+
+  if (loading) return <div className="loading"><div className="spinner"></div>Loading...</div>;
+  if (!material) return <div className="error-banner">Material not found</div>;
+
+  const isAdmin = user?.role === "ADMINISTRATOR";
+  const txColumns: Column<Transaction>[] = [
+    { header: "Date", render: (t) => new Date(t.transactionTime).toLocaleString() },
+    { header: "Type", render: (t) => <Badge value={t.type} /> },
+    { header: "Status", render: (t) => <Badge value={t.status} /> },
+    { header: "By", render: (t) => t.performedBy },
+    { header: "Block reason", render: (t) => t.blockReason ?? "?" },
+  ];
+
+  async function doApprove() {
+    try { setMaterial(await approveMaterial(material!.id)); toast.success("Approved"); }
+    catch (e: any) { toast.error(e?.message ?? "Approve failed"); }
+  }
+  async function doReject() {
+    try { setMaterial(await rejectMaterial(material!.id)); toast.success("Rejected"); setConfirmReject(false); }
+    catch (e: any) { toast.error(e?.message ?? "Reject failed"); }
+  }
+  async function doDeactivate() {
+    try { setMaterial(await deactivateMaterial(material!.id)); toast.success("Deactivated"); setConfirmDeactivate(false); }
+    catch (e: any) { toast.error(e?.message ?? "Deactivate failed"); }
+  }
+
+  return (
+    <div>
+      <Card title={`${material.brand} ${material.model}`} actions={<Link to="/materials" className="btn btn-ghost">? Back</Link>}>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 16 }}>
+          <div><div className="form-label">Type</div><Badge value={material.equipmentType} /></div>
+          <div><div className="form-label">Category</div>{material.categoryName}</div>
+          <div><div className="form-label">Serial</div>{material.serialNumber ?? "?"}</div>
+          <div><div className="form-label">Asset tag</div>{material.assetTag ?? "?"}</div>
+          <div><div className="form-label">Owner</div>{material.personName ?? material.entityName ?? "?"}</div>
+          <div><div className="form-label">Ownership type</div>{material.ownershipType.replace("_", " ")}</div>
+          <div><div className="form-label">Current status</div><Badge value={material.currentStatus} /></div>
+          <div><div className="form-label">Lifecycle</div><Badge value={material.lifecycleStatus} /></div>
+          <div><div className="form-label">Approval</div><Badge value={material.approvalStatus} /></div>
+          <div><div className="form-label">Available</div>{material.availableQuantity}</div>
+        </div>
+
+        {isAdmin && material.approvalStatus === "PENDING" && (
+          <div style={{ marginTop: 20, display: "flex", gap: 8 }}>
+            <Button variant="primary" onClick={doApprove}>Approve</Button>
+            <Button variant="danger" onClick={() => setConfirmReject(true)}>Reject</Button>
+          </div>
+        )}
+        {isAdmin && material.active && (
+          <div style={{ marginTop: 12 }}>
+            <Button variant="danger" onClick={() => setConfirmDeactivate(true)}>Deactivate</Button>
+          </div>
+        )}
+      </Card>
+
+      <Card title="Transaction history">
+        {transactions.length === 0 ? <p style={{ color: "#64748b" }}>No transactions for this material yet.</p>
+          : <Table columns={txColumns} rows={transactions} rowKey={(t) => t.id}
+              rowClassName={(t) => t.status === "BLOCKED" ? "row-blocked" : ""} />}
+      </Card>
+
+      <ConfirmDialog open={confirmReject} onClose={() => setConfirmReject(false)} onConfirm={doReject}
+                     title="Reject material" message="The material record will be marked REJECTED and cannot be used." confirmLabel="Reject" danger />
+      <ConfirmDialog open={confirmDeactivate} onClose={() => setConfirmDeactivate(false)} onConfirm={doDeactivate}
+                     title="Deactivate material" message="The material record will be deactivated and blocked from movement." confirmLabel="Deactivate" danger />
+    </div>
+  );
+}
+
+export default MaterialDetailPage;
+
+
+
+===== FILE: src\pages\materials\MaterialListPage.tsx =====
+import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
+import { searchMaterials } from "@/api/materials";
+import type { ApprovalStatus, Material } from "@/types/api";
+import { Card } from "@/components/Card";
+import { Button } from "@/components/Button";
+import { Input } from "@/components/Input";
+import { Table } from "@/components/Table";
+import type { Column } from "@/components/Table";
+import { Badge } from "@/components/Badge";
+import { EmptyState } from "@/components/EmptyState";
+import { useToast } from "@/components/Toast";
+
+export function MaterialListPage() {
+  const [rows, setRows] = useState<Material[]>([]);
+  const [q, setQ] = useState("");
+  const [approval, setApproval] = useState<ApprovalStatus | "">("");
+  const [loading, setLoading] = useState(false);
+  const toast = useToast();
+
+  async function load() {
+    setLoading(true);
+    try {
+      const data = await searchMaterials(q.trim() || undefined, approval || undefined);
+      setRows(data);
+    } catch (e: any) {
+      toast.error(e?.message ?? "Failed to load materials");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => { load(); /* eslint-disable-next-line */ }, []);
+
+  const columns: Column<Material>[] = [
+    { header: "Brand / model", render: (m) => <Link to={`/materials/${m.id}`}><strong>{m.brand} {m.model}</strong></Link> },
+    { header: "Identifier", render: (m) => m.serialNumber ?? m.assetTag ?? m.alternativeDescription ?? "?" },
+    { header: "Category", render: (m) => m.categoryName },
+    { header: "Owner", render: (m) => m.personName ?? m.entityName ?? "?" },
+    { header: "Status", render: (m) => (
+      <span style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+        <Badge value={m.currentStatus} />
+        <Badge value={m.approvalStatus} />
+        {m.lifecycleStatus !== "ACTIVE" && <Badge value={m.lifecycleStatus} />}
+      </span>
+    ) },
+  ];
+
+  return (
+    <div>
+      <Card title="Materials" actions={<Link to="/materials/new" className="btn btn-primary">Register material</Link>}>
+        <form onSubmit={(e) => { e.preventDefault(); load(); }} style={{ display: "flex", gap: 8, marginBottom: 16, flexWrap: "wrap" }}>
+          <Input placeholder="Search by brand, model, serial, asset tag" value={q} onChange={(e) => setQ(e.target.value)} style={{ flex: 1, minWidth: 200 }} />
+          <select value={approval} onChange={(e) => setApproval(e.target.value as ApprovalStatus | "")} style={{ width: 200 }}>
+            <option value="">All approvals</option>
+            <option value="PENDING">Pending</option>
+            <option value="APPROVED">Approved</option>
+            <option value="REJECTED">Rejected</option>
+          </select>
+          <Button type="submit" loading={loading}>Search</Button>
+        </form>
+        {loading ? <div className="loading"><div className="spinner"></div>Loading...</div>
+         : rows.length === 0 ? <EmptyState title="No materials found" description="Try a different search, or register a new material."
+             action={<Link to="/materials/new" className="btn btn-primary">Register material</Link>} />
+         : <Table columns={columns} rows={rows} rowKey={(m) => m.id} />}
+      </Card>
+    </div>
+  );
+}
+
+export default MaterialListPage;
+
+
+
+===== FILE: src\pages\materials\MaterialRegisterPage.tsx =====
+import { useEffect, useState } from "react";
+import { useForm } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { z } from "zod";
+import { useNavigate } from "react-router-dom";
+import { registerMaterial } from "@/api/materials";
+import { listCategories } from "@/api/categories";
+import { searchPersons } from "@/api/persons";
+import { listEntities } from "@/api/entities";
+import type { Category, Person, ResponsibleEntity } from "@/types/api";
+import { Card } from "@/components/Card";
+import { Button } from "@/components/Button";
+import { Input } from "@/components/Input";
+import { Field } from "@/components/Field";
+import { useToast } from "@/components/Toast";
+
+const schema = z.object({
+  equipmentType: z.enum(["DESKTOP_COMPUTER", "LAPTOP_COMPUTER", "PROJECTOR"]),
+  brand: z.string().min(1, "Brand is required").max(100),
+  model: z.string().min(1, "Model is required").max(100),
+  serialNumber: z.string().max(100).optional().or(z.literal("")),
+  assetTag: z.string().max(100).optional().or(z.literal("")),
+  categoryId: z.coerce.number().int().positive("Category is required"),
+  ownershipType: z.enum(["UNIVERSITY_OWNED", "PERSONALLY_OWNED"]),
+  personId: z.coerce.number().optional().nullable(),
+  entityId: z.coerce.number().optional().nullable(),
+  description: z.string().max(500).optional().or(z.literal("")),
+  alternativeDescription: z.string().max(500).optional().or(z.literal("")),
+  initialStatus: z.enum(["INSIDE", "OUTSIDE", ""]).optional(),
+}).superRefine((data, ctx) => {
+  const hasPerson = !!data.personId;
+  const hasEntity = !!data.entityId;
+  if (hasPerson && hasEntity) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Exactly one of person or entity must be set", path: ["personId"] });
+  }
+  if (!hasPerson && !hasEntity) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: "One owner is required", path: ["personId"] });
+  }
+  if (data.ownershipType === "PERSONALLY_OWNED" && !hasPerson) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Personally owned materials require a person owner", path: ["personId"] });
+  }
+  const noIdentifier = !data.serialNumber?.trim() && !data.assetTag?.trim();
+  if (noIdentifier && !data.alternativeDescription?.trim()) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Provide an alternative description when there is no serial number or asset tag", path: ["alternativeDescription"] });
+  }
+});
+
+type FormValues = z.infer<typeof schema>;
+
+export function MaterialRegisterPage() {
+  const navigate = useNavigate();
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [persons, setPersons] = useState<Person[]>([]);
+  const [entities, setEntities] = useState<ResponsibleEntity[]>([]);
+
+  useEffect(() => {
+    listCategories().then(setCategories).catch(() => {});
+    searchPersons().then(setPersons).catch(() => {});
+    listEntities().then(setEntities).catch(() => {});
+  }, []);
+
+  const { register, handleSubmit, watch, formState: { errors } } = useForm<FormValues>({
+    resolver: zodResolver(schema),
+    defaultValues: {
+      equipmentType: "LAPTOP_COMPUTER", brand: "", model: "",
+      serialNumber: "", assetTag: "", categoryId: 0,
+      ownershipType: "PERSONALLY_OWNED",
+      personId: null, entityId: null,
+      description: "", alternativeDescription: "",
+      initialStatus: "",
+    },
+  });
+
+  const ownershipType = watch("ownershipType");
+  const noIdentifier = !watch("serialNumber") && !watch("assetTag");
+
+  async function onSubmit(values: FormValues) {
+    setBusy(true);
+    try {
+      await registerMaterial({
+        equipmentType: values.equipmentType,
+        brand: values.brand.trim(),
+        model: values.model.trim(),
+        serialNumber: values.serialNumber?.trim() || null,
+        assetTag: values.assetTag?.trim() || null,
+        categoryId: values.categoryId,
+        ownershipType: values.ownershipType,
+        personId: values.personId || null,
+        entityId: values.entityId || null,
+        description: values.description?.trim() || null,
+        alternativeDescription: values.alternativeDescription?.trim() || null,
+        initialStatus: values.initialStatus || null,
+      });
+      toast.success("Material registered");
+      navigate("/materials");
+    } catch (e: any) {
+      toast.error(e?.message ?? "Registration failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Card title="Register material">
+      <form onSubmit={handleSubmit(onSubmit)}>
+        <Field label="Equipment type" required error={errors.equipmentType?.message}>
+          <select {...register("equipmentType")}>
+            <option value="DESKTOP_COMPUTER">Desktop computer</option>
+            <option value="LAPTOP_COMPUTER">Laptop computer</option>
+            <option value="PROJECTOR">Projector</option>
+          </select>
+        </Field>
+
+        <Field label="Brand / manufacturer" required error={errors.brand?.message}>
+          <Input hasError={!!errors.brand} {...register("brand")} />
+        </Field>
+
+        <Field label="Model" required error={errors.model?.message}>
+          <Input hasError={!!errors.model} {...register("model")} />
+        </Field>
+
+        <Field label="Serial number (optional)" error={errors.serialNumber?.message}>
+          <Input {...register("serialNumber")} />
+        </Field>
+
+        <Field label="Asset tag (optional)" error={errors.assetTag?.message}>
+          <Input {...register("assetTag")} />
+        </Field>
+
+        {noIdentifier && (
+          <Field label="Alternative description" required error={errors.alternativeDescription?.message}
+                 hint="Required because no serial number or asset tag is present">
+            <Input hasError={!!errors.alternativeDescription} {...register("alternativeDescription")} />
+          </Field>
+        )}
+
+        <Field label="Category" required error={errors.categoryId?.message}>
+          <select {...register("categoryId")}>
+            <option value={0}>-- Select --</option>
+            {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
+        </Field>
+
+        <Field label="Ownership type" required>
+          <select {...register("ownershipType")}>
+            <option value="PERSONALLY_OWNED">Personally owned</option>
+            <option value="UNIVERSITY_OWNED">University owned</option>
+          </select>
+        </Field>
+
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+          <Field label="Owner ? person" error={errors.personId?.message}>
+            <select {...register("personId")}>
+              <option value="">-- none --</option>
+              {persons.map((p) => <option key={p.id} value={p.id}>{p.fullName}</option>)}
+            </select>
+          </Field>
+
+          {ownershipType === "UNIVERSITY_OWNED" && (
+            <Field label="Owner ? responsible entity" error={errors.entityId?.message}>
+              <select {...register("entityId")}>
+                <option value="">-- none --</option>
+                {entities.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}
+              </select>
+            </Field>
+          )}
+        </div>
+
+        <Field label="Description (optional)">
+          <Input {...register("description")} />
+        </Field>
+
+        <Field label="Initial status (optional)">
+          <select {...register("initialStatus")}>
+            <option value="">Default (OUTSIDE)</option>
+            <option value="OUTSIDE">OUTSIDE</option>
+            <option value="INSIDE">INSIDE (university-owned opening)</option>
+          </select>
+        </Field>
+
+        <div style={{ display: "flex", gap: 8, marginTop: 20 }}>
+          <Button type="button" onClick={() => navigate("/materials")}>Cancel</Button>
+          <Button variant="primary" type="submit" loading={busy}>Save material</Button>
+        </div>
+      </form>
+    </Card>
+  );
+}
+
+export default MaterialRegisterPage;
+
+
+
+===== FILE: src\pages\persons\PersonDetailPage.tsx =====
+import { useEffect, useState } from "react";
+import { useParams, useNavigate, Link } from "react-router-dom";
+import { getPerson, updatePerson, deactivatePerson } from "@/api/persons";
+import { listByPerson } from "@/api/transactions";
+import type { Person, Transaction } from "@/types/api";
+import { Card } from "@/components/Card";
+import { Button } from "@/components/Button";
+import { Input } from "@/components/Input";
+import { Field } from "@/components/Field";
+import { Badge } from "@/components/Badge";
+import { Table } from "@/components/Table";
+import type { Column } from "@/components/Table";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { useToast } from "@/components/Toast";
+import { useAuth } from "@/auth/AuthContext";
+
+export function PersonDetailPage() {
+  const { id } = useParams<{ id: string }>();
+  const navigate = useNavigate();
+  const toast = useToast();
+  const { user } = useAuth();
+  const [person, setPerson] = useState<Person | null>(null);
+  const [history, setHistory] = useState<Transaction[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [editing, setEditing] = useState(false);
+  const [fullName, setFullName] = useState("");
+  const [phone, setPhone] = useState("");
+  const [confirmDeactivate, setConfirmDeactivate] = useState(false);
+
+  useEffect(() => {
+    if (!id) return;
+    setLoading(true);
+    getPerson(Number(id))
+      .then((p) => {
+        setPerson(p);
+        setFullName(p.fullName);
+        setPhone(p.phone ?? "");
+        return listByPerson(p.id, 0, 20);
+      })
+      .then((h) => { if (h) setHistory(h); })
+      .catch((e) => toast.error(e?.message ?? "Failed to load person"))
+      .finally(() => setLoading(false));
+  }, [id, toast]);
+
+  if (loading) return <div className="loading"><div className="spinner"></div>Loading...</div>;
+  if (!person) return <div className="error-banner">Person not found</div>;
+
+  async function saveEdit() {
+    try {
+      const updated = await updatePerson(person!.id, { fullName: fullName.trim(), phone: phone.trim() || null });
+      setPerson(updated);
+      setEditing(false);
+      toast.success("Saved");
+    } catch (e: any) {
+      toast.error(e?.message ?? "Save failed");
+    }
+  }
+
+  async function confirmDeactivateAction() {
+    try {
+      const updated = await deactivatePerson(person!.id);
+      setPerson(updated);
+      toast.success("Person deactivated");
+    } catch (e: any) {
+      toast.error(e?.message ?? "Deactivate failed");
+    }
+    setConfirmDeactivate(false);
+  }
+
+  const isAdmin = user?.role === "ADMINISTRATOR";
+
+  const txColumns: Column<Transaction>[] = [
+    { header: "Date", render: (t) => new Date(t.transactionTime).toLocaleString() },
+    { header: "Material", render: (t) => t.material ?? `#${t.materialId ?? "?"}` },
+    { header: "Type", render: (t) => <Badge value={t.type} /> },
+    { header: "Status", render: (t) => <Badge value={t.status} /> },
+    { header: "Reason", render: (t) => t.blockReason ?? "?" },
+    { header: "By", render: (t) => t.performedBy },
+  ];
+
+  return (
+    <div>
+      <Card title={person.fullName} actions={<Link to="/persons" className="btn btn-ghost">? Back</Link>}>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 16 }}>
+          <div><div className="form-label">Type</div><Badge value={person.personType} /></div>
+          <div><div className="form-label">Identification</div>{person.identificationNumber ?? person.guestId ?? "?"}</div>
+          <div><div className="form-label">Phone</div>{person.phone ?? "?"}</div>
+          <div><div className="form-label">Status</div><Badge value={person.active ? "ACTIVE" : "DISABLED"} /></div>
+        </div>
+
+        {editing ? (
+          <div style={{ marginTop: 20, maxWidth: 500 }}>
+            <Field label="Full name" required><Input value={fullName} onChange={(e) => setFullName(e.target.value)} /></Field>
+            <Field label="Phone"><Input value={phone} onChange={(e) => setPhone(e.target.value)} /></Field>
+            <div style={{ display: "flex", gap: 8 }}>
+              <Button onClick={() => { setEditing(false); setFullName(person.fullName); setPhone(person.phone ?? ""); }}>Cancel</Button>
+              <Button variant="primary" onClick={saveEdit}>Save</Button>
+            </div>
+          </div>
+        ) : (
+          <div style={{ marginTop: 20, display: "flex", gap: 8 }}>
+            <Button onClick={() => setEditing(true)}>Edit name & phone</Button>
+            {isAdmin && person.active && (
+              <Button variant="danger" onClick={() => setConfirmDeactivate(true)}>Deactivate</Button>
+            )}
+          </div>
+        )}
+      </Card>
+
+      <Card title="Gate movements">
+        {history.length === 0 ? (
+          <p style={{ color: "var(--color-text-muted)" }}>No gate movements for this person yet.</p>
+        ) : (
+          <Table
+            columns={txColumns}
+            rows={history}
+            rowKey={(t) => t.id}
+            rowClassName={(t) => (t.status === "BLOCKED" ? "row-blocked" : "")}
+          />
+        )}
+      </Card>
+
+      <ConfirmDialog
+        open={confirmDeactivate}
+        onClose={() => setConfirmDeactivate(false)}
+        onConfirm={confirmDeactivateAction}
+        title="Deactivate person"
+        message="This person will remain in the system but will no longer be usable for gate transactions."
+        confirmLabel="Deactivate"
+        danger
+      />
+    </div>
+  );
+}
+
+export default PersonDetailPage;
+
+
+
+===== FILE: src\pages\persons\PersonListPage.tsx =====
+import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
+import { searchPersons } from "@/api/persons";
+import type { Person } from "@/types/api";
+
+export function PersonListPage() {
+  const [persons, setPersons] = useState<Person[]>([]);
+  const [q, setQ] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function load(search?: string) {
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await searchPersons(search || undefined);
+      setPersons(data);
+    } catch (err: any) {
+      setError(err?.message ?? "Failed to load persons");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => { load(); }, []);
+
+  function onSearch(e: React.FormEvent) {
+    e.preventDefault();
+    load(q);
+  }
+
+  return (
+    <>
+      <div className="page-header">
+        <div>
+          <h1>Persons</h1>
+          <div className="subtitle">Students, staff, and guests registered at the gate</div>
+        </div>
+        <Link to="/persons/new" className="btn primary">+ Register person</Link>
+      </div>
+
+      <div className="card">
+        <form onSubmit={onSearch} style={{ display: "flex", gap: 8, marginBottom: 16 }}>
+          <input
+            className="form-input"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            placeholder="Search by name or ID number..."
+            style={{ maxWidth: 360 }}
+          />
+          <button type="submit" className="primary">Search</button>
+        </form>
+
+        {error && <div className="alert danger">{error}</div>}
+
+        {loading ? (
+          <p style={{ color: "#64748b" }}>Loading...</p>
+        ) : persons.length === 0 ? (
+          <p style={{ color: "#64748b" }}>No persons found.</p>
+        ) : (
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Type</th>
+                <th>ID number</th>
+                <th>Phone</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {persons.map((p) => (
+                <tr key={p.id}>
+                  <td style={{ fontWeight: 500 }}>{p.fullName}</td>
+                  <td>{p.personType}</td>
+                  <td>{p.identificationNumber ?? "â€”"}</td>
+                  <td>{p.phone ?? "â€”"}</td>
+                  <td>
+                    <span className={`badge ${p.active ? "success" : "neutral"}`}>
+                      {p.active ? "Active" : "Inactive"}
+                    </span>
+                  </td>
+                  <td>
+                    <Link to={`/persons/${p.id}`} className="btn">View</Link>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </>
+  );
+}
+
+export default PersonListPage;
+
+
+
+===== FILE: src\pages\persons\PersonRegisterPage.tsx =====
+import { useState, type FormEvent } from "react";
+import { useNavigate } from "react-router-dom";
+import { registerPerson, uploadPersonPhoto } from "@/api/persons";
+import type { PersonType } from "@/types/api";
+
+export function PersonRegisterPage() {
+  const navigate = useNavigate();
+  const [personType, setPersonType] = useState<PersonType>("GUEST");
+  const [fullName, setFullName] = useState("");
+  const [identificationNumber, setIdentificationNumber] = useState("");
+  const [phone, setPhone] = useState("");
+  const [identityVerified, setIdentityVerified] = useState(false);
+  const [photoBlob, setPhotoBlob] = useState<Blob | null>(null);
+  const [photoPreview, setPhotoPreview] = useState<string | null>(null);
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  function handlePhotoFile(file: File) {
+    setPhotoBlob(file);
+    setPhotoPreview(URL.createObjectURL(file));
+  }
+
+  function validate() {
+    const e: Record<string, string> = {};
+    if (!fullName.trim()) e.fullName = "Full name is required";
+    else if (fullName.trim().length < 2) e.fullName = "Name too short";
+    if (personType !== "GUEST" && !identificationNumber.trim())
+      e.identificationNumber = "ID number is required for students and staff";
+    if (phone && !/^[0-9+\-\s]{7,15}$/.test(phone.trim()))
+      e.phone = "Enter a valid phone number";
+    if (!identityVerified) e.identityVerified = "Please confirm you checked the ID";
+    setErrors(e);
+    return Object.keys(e).length === 0;
+  }
+
+  async function onSubmit(e: FormEvent) {
+    e.preventDefault();
+    setSubmitError(null);
+    if (!validate()) return;
+
+    setSaving(true);
+    try {
+      const created = await registerPerson({
+        personType,
+        fullName: fullName.trim(),
+        identificationNumber: identificationNumber.trim() || null,
+        identityDocumentType: null,
+        identityDocumentNumber: null,
+        phone: phone.trim() || null,
+        identityVerified,
+      });
+      if (photoBlob) await uploadPersonPhoto(created.id, photoBlob);
+      navigate(`/persons/${created.id}`);
+    } catch (err: any) {
+      setSubmitError(err?.message ?? "Failed to save person");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <>
+      <div className="page-header">
+        <div>
+          <h1>Register person</h1>
+          <div className="subtitle">Add a student, staff member, or guest</div>
+        </div>
+      </div>
+
+      <div className="card" style={{ maxWidth: 720 }}>
+        {submitError && <div className="alert danger">{submitError}</div>}
+
+        <form onSubmit={onSubmit} noValidate>
+          <div className="form-field">
+            <label className="form-label" htmlFor="type">Person type *</label>
+            <select
+              id="type"
+              className="form-select"
+              value={personType}
+              onChange={(e) => setPersonType(e.target.value as PersonType)}
+            >
+              <option value="STUDENT">Student</option>
+              <option value="STAFF">Staff</option>
+              <option value="GUEST">Guest</option>
+            </select>
+          </div>
+
+          <div className="form-field">
+            <label className="form-label" htmlFor="name">Full name *</label>
+            <input
+              id="name"
+              className={`form-input ${errors.fullName ? "error" : ""}`}
+              value={fullName}
+              onChange={(e) => setFullName(e.target.value)}
+              placeholder="e.g. Abebe Kebede"
+            />
+            {errors.fullName && <span className="form-error">{errors.fullName}</span>}
+          </div>
+
+          <div className="form-field">
+            <label className="form-label" htmlFor="idnum">
+              Identification number {personType !== "GUEST" && "*"}
+            </label>
+            <input
+              id="idnum"
+              className={`form-input ${errors.identificationNumber ? "error" : ""}`}
+              value={identificationNumber}
+              onChange={(e) => setIdentificationNumber(e.target.value)}
+              placeholder={personType === "STUDENT" ? "e.g. DBU1701171" : "e.g. STAFF-001"}
+            />
+            {errors.identificationNumber && (
+              <span className="form-error">{errors.identificationNumber}</span>
+            )}
+          </div>
+
+          <div className="form-field">
+            <label className="form-label" htmlFor="phone">Phone (optional)</label>
+            <input
+              id="phone"
+              className={`form-input ${errors.phone ? "error" : ""}`}
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              placeholder="e.g. 0904000846"
+            />
+            {errors.phone && <span className="form-error">{errors.phone}</span>}
+          </div>
+
+          <div className="form-field">
+            <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <input
+                type="checkbox"
+                checked={identityVerified}
+                onChange={(e) => setIdentityVerified(e.target.checked)}
+              />
+              <span>I checked the ID card / identity document</span>
+            </label>
+            {errors.identityVerified && (
+              <span className="form-error">{errors.identityVerified}</span>
+            )}
+          </div>
+
+          <div className="form-field">
+            <label className="form-label">Photograph (optional, recommended)</label>
+            <label style={{
+              display: "inline-block",
+              padding: "8px 16px",
+              border: "1px solid var(--border)",
+              borderRadius: 6,
+              cursor: "pointer",
+              background: "var(--surface)"
+            }}>
+              <input
+                type="file"
+                accept="image/*"
+                style={{ display: "none" }}
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) handlePhotoFile(f);
+                }}
+              />
+              Choose photo
+            </label>
+            {photoPreview && (
+              <div style={{ marginTop: 12 }}>
+                <img
+                  src={photoPreview}
+                  alt="Preview"
+                  style={{ width: 140, height: 140, objectFit: "cover", borderRadius: 8 }}
+                />
+              </div>
+            )}
+          </div>
+
+          <div style={{ display: "flex", gap: 8, marginTop: 20 }}>
+            <button type="button" onClick={() => navigate(-1)}>Cancel</button>
+            <button type="submit" className="primary" disabled={saving}>
+              {saving ? "Saving..." : "Save person"}
+            </button>
+          </div>
+        </form>
+      </div>
+    </>
+  );
+}
+
+export default PersonRegisterPage;
+
+
+
+===== FILE: src\pages\__tests__\LoginPage.test.tsx =====
+import { describe, it, expect, vi } from "vitest";
+import { render, screen, fireEvent } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { LoginPage } from "../LoginPage";
+
+// Mock the AuthContext hook so we can drive `login` behaviour
+vi.mock("@/auth/AuthContext", () => {
+  const login = vi.fn();
+  return { useAuth: () => ({ login, loading: false, logout: vi.fn(), user: null }) };
+});
+
+describe("LoginPage", () => {
+  it("renders username, password and the sign-in button", () => {
+    render(<MemoryRouter><LoginPage /></MemoryRouter>);
+    expect(screen.getByLabelText(/username/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/password/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /sign in/i })).toBeInTheDocument();
+  });
+
+  it("submits the form with the entered credentials", async () => {
+    const { useAuth } = await import("@/auth/AuthContext");
+    const login = useAuth().login as ReturnType<typeof vi.fn>;
+    login.mockResolvedValueOnce(undefined);
+
+    render(<MemoryRouter><LoginPage /></MemoryRouter>);
+    fireEvent.change(screen.getByLabelText(/username/i), { target: { value: "admin" } });
+    fireEvent.change(screen.getByLabelText(/password/i), { target: { value: "secret" } });
+    fireEvent.click(screen.getByRole("button", { name: /sign in/i }));
+
+    expect(login).toHaveBeenCalledWith("admin", "secret");
+  });
+});
+
+
+
+===== FILE: src\pages\Dashboard.tsx =====
+import { Link } from "react-router-dom";
+import { useAuth } from "@/auth/AuthContext";
+
+export function Dashboard() {
+  const { user } = useAuth();
+  if (!user) return null;
+
+  const isAdmin = user.role === "ADMINISTRATOR";
+
+  return (
+    <div>
+      <div className="card">
+        <h2>Welcome, {user.username}</h2>
+        <p style={{ margin: 0 }}>
+          Signed in as <strong>{user.role.replace("_", " ")}</strong>
+        </p>
+      </div>
+
+      <div className="card">
+        <h2>Quick actions</h2>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(200px, 1fr))", gap: 12 }}>
+          <Link to="/gate" className="btn primary" style={{ textAlign: "center" }}>Gate entry / exit</Link>
+          <Link to="/persons" className="btn" style={{ textAlign: "center" }}>Persons</Link>
+          <Link to="/materials" className="btn" style={{ textAlign: "center" }}>Materials</Link>
+          <Link to="/history" className="btn" style={{ textAlign: "center" }}>Transaction history</Link>
+          {isAdmin && (
+            <>
+              <Link to="/admin/users" className="btn" style={{ textAlign: "center" }}>Security Officers</Link>
+              <Link to="/admin/authorization" className="btn" style={{ textAlign: "center" }}>Authorization Rules</Link>
+              <Link to="/admin/pending-materials" className="btn" style={{ textAlign: "center" }}>Pending Approvals</Link>
+              <Link to="/admin/audit-logs" className="btn" style={{ textAlign: "center" }}>Audit Log</Link>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export default Dashboard;
+
+
+
+===== FILE: src\pages\LoginPage.tsx =====
+import { useState, type FormEvent } from "react";
+import { useAuth } from "@/auth/AuthContext";
+
+export function LoginPage() {
+  const { login } = useAuth();
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  async function onSubmit(e: FormEvent) {
+    e.preventDefault();
+    setError(null);
+
+    if (!username.trim() || !password) {
+      setError("Please enter both username and password.");
+      return;
+    }
+
+    setLoading(true);
+    try {
+      await login(username.trim(), password);
+    } catch (err: any) {
+      setError(err?.message ?? "Invalid username or password");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return (
+    <div style={{
+      minHeight: "100vh",
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "center",
+      background: "linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%)",
+      padding: 16
+    }}>
+      <div style={{
+        width: "100%",
+        maxWidth: 400,
+        background: "#fff",
+        borderRadius: 12,
+        padding: 32,
+        boxShadow: "0 20px 50px rgba(0,0,0,0.25)"
+      }}>
+        <div style={{ textAlign: "center", marginBottom: 24 }}>
+          <h1 style={{ fontSize: 24, fontWeight: 700, margin: 0, color: "#0f172a" }}>UGSMCS</h1>
+          <p style={{ fontSize: 13, color: "#64748b", marginTop: 4 }}>
+            University Gate Specific Material Control System
+          </p>
+        </div>
+
+        {error && <div className="alert danger">{error}</div>}
+
+        <form onSubmit={onSubmit} noValidate>
+          <div className="form-field">
+            <label className="form-label" htmlFor="username">Username</label>
+            <input
+              id="username"
+              className="form-input"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              autoComplete="username"
+              placeholder="Enter username"
+              autoFocus
+            />
+          </div>
+
+          <div className="form-field">
+            <label className="form-label" htmlFor="password">Password</label>
+            <input
+              id="password"
+              type="password"
+              className="form-input"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              autoComplete="current-password"
+              placeholder="Enter password"
+            />
+          </div>
+
+          <button
+            type="submit"
+            className="primary"
+            disabled={loading}
+            style={{ width: "100%", marginTop: 8, padding: "11px 16px" }}
+          >
+            {loading ? "Signing in..." : "Sign in"}
+          </button>
+        </form>
+
+        <p style={{
+          textAlign: "center",
+          fontSize: 12,
+          color: "#94a3b8",
+          marginTop: 24
+        }}>
+          Debre Berhan University Â· College of Computing
+        </p>
+      </div>
+    </div>
+  );
+}
+
+export default LoginPage;
+
+
+
+
+
+===== FILE: src\types\api.ts =====
+export type Role = "ADMINISTRATOR" | "SECURITY_OFFICER";
+export type AccountStatus = "ACTIVE" | "DISABLED";
+export type EquipmentType = "DESKTOP_COMPUTER" | "LAPTOP_COMPUTER" | "PROJECTOR";
+export type OwnershipType = "UNIVERSITY_OWNED" | "PERSONALLY_OWNED";
+export type CurrentStatus = "INSIDE" | "OUTSIDE";
+export type LifecycleStatus = "ACTIVE" | "LOST" | "STOLEN" | "TRANSFERRED";
+export type ApprovalStatus = "PENDING" | "APPROVED" | "REJECTED";
+export type PersonType = "STUDENT" | "STAFF" | "GUEST";
+export type TransactionType = "ENTRY" | "EXIT";
+export type TransactionStatus = "SUCCESS" | "BLOCKED" | "FAILED";
+export type TransactionSource = "GATE" | "OPENING";
+export type BlockReason =
+  | "RECORD_NOT_FOUND" | "RECORD_INACTIVE" | "NOT_APPROVED"
+  | "LIFECYCLE_RESTRICTED" | "IDENTIFIER_MISMATCH" | "OWNER_MISMATCH"
+  | "ALREADY_INSIDE" | "ALREADY_OUTSIDE";
+
+export interface LoginRequest { username: string; password: string; }
+export interface LoginResponse { username: string; role: Role; mustChangePassword?: boolean; }
+export interface ChangePasswordRequest { username: string; currentPassword: string; newPassword: string; }
+export interface MeResponse { username: string; role: Role; }
+
+export interface User {
+  id: number; username: string; fullName: string; role: Role;
+  accountStatus: AccountStatus; mustChangePassword: boolean;
+}
+export interface CreateUserRequest { username: string; fullName: string; password: string; }
+export interface UpdateUserStatusRequest { status: AccountStatus; }
+export interface ResetPasswordRequest { newPassword: string; }
+
+export interface AuditLogEntry {
+  id: number; username: string; actionType: string; affectedRecord: string;
+  recordId: number | string | null; oldValue: string | null; newValue: string | null;
+  actionDate: string; description: string | null;
+}
+
+export interface Category { id: number; name: string; description: string | null; active: boolean; }
+export interface CategoryInput { name: string; description: string | null; active: boolean | null; }
+export interface AuthorizationRule {
+  categoryId: number; categoryName: string; authorizationRequired: boolean;
+}
+export interface UpdateAuthorizationRuleRequest { authorizationRequired: boolean; }
+
+export interface ResponsibleEntity { id: number; name: string; description: string | null; active: boolean; }
+export interface EntityInput { name: string; description: string | null; }
+
+export interface Person {
+  id: number; personType: PersonType; fullName: string;
+  identificationNumber: string | null; guestId: string | null;
+  identityDocumentType: string | null; identityDocumentNumber: string | null;
+  phone: string | null;
+  hasPhoto?: boolean; active: boolean;
+}
+export interface PersonInput {
+  personType: PersonType; fullName: string;
+  identificationNumber: string | null; identityDocumentType: string | null;
+  identityDocumentNumber: string | null; phone: string | null;
+  identityVerified: boolean;
+}
+export interface PersonUpdateInput { fullName: string; phone: string | null; }
+
+export interface Material {
+  id: number; equipmentType: EquipmentType; brand: string; model: string;
+  serialNumber: string | null; assetTag: string | null;
+  categoryId: number; categoryName: string;
+  ownershipType: OwnershipType; personId: number | null; personName: string | null;
+  entityId: number | null; entityName: string | null;
+  description: string | null; alternativeDescription: string | null;
+  quantity: number; availableQuantity: number;
+  currentStatus: CurrentStatus; lifecycleStatus: LifecycleStatus;
+  approvalStatus: ApprovalStatus; active: boolean;
+}
+export interface MaterialInput {
+  equipmentType: EquipmentType; brand: string; model: string;
+  serialNumber: string | null; assetTag: string | null; categoryId: number;
+  ownershipType: OwnershipType; personId: number | null; entityId: number | null;
+  description: string | null; alternativeDescription: string | null;
+  initialStatus: CurrentStatus | null;
+}
+export interface LifecycleChangeRequest { lifecycleStatus: LifecycleStatus; }
+export interface StatusCorrectionRequest { currentStatus: CurrentStatus; reason: string; }
+
+export interface GateRequest {
+  materialId: number; personId: number | null; entityId: number | null;
+  carrierPersonId: number | null; identityVerified: boolean;
+  identifierConfirmed: boolean; authorizationVerified: boolean | null;
+  authorizationDocumentNumber: string | null; notes: string | null;
+}
+export interface GateResult {
+  status: TransactionStatus; blockReason: BlockReason | null; message: string;
+  transactionId: number | null; currentStatus: CurrentStatus | null;
+}
+
+export interface Transaction {
+  id: number; materialId: number | null; material: string | null;
+  type: TransactionType; status: TransactionStatus; blockReason: BlockReason | null;
+  source: TransactionSource; person: string | null; entity: string | null;
+  carrier: string | null; performedBy: string; transactionTime: string;
+  identifierChecked: boolean; identifierConfirmed: boolean; notes: string | null;
+}
+export interface Page<T> {
+  content: T[]; totalElements: number; totalPages: number; number: number; size: number;
+}
+
+
+
+
+
+
+
+===== FILE: src\App.tsx =====
+import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { AuthProvider } from "@/auth/AuthContext";
+import { RequireAuth, RequireAdmin } from "@/auth/RequireAuth";
+import { Layout } from "@/layout/Layout";
+import { LoginPage } from "@/pages/LoginPage";
+import { Dashboard } from "@/pages/Dashboard";
+import { GatePage } from "@/pages/gate/GatePage";
+import { PersonListPage } from "@/pages/persons/PersonListPage";
+import PersonRegisterPage from "@/pages/persons/PersonRegisterPage";
+import { PersonDetailPage } from "@/pages/persons/PersonDetailPage";
+import { MaterialListPage } from "@/pages/materials/MaterialListPage";
+import { MaterialRegisterPage } from "@/pages/materials/MaterialRegisterPage";
+import { MaterialDetailPage } from "@/pages/materials/MaterialDetailPage";
+import { HistoryPage } from "@/pages/history/HistoryPage";
+import { UsersAdminPage } from "@/pages/admin/UsersAdminPage";
+import { CategoriesAdminPage } from "@/pages/admin/CategoriesAdminPage";
+import { AuthorizationAdminPage } from "@/pages/admin/AuthorizationAdminPage";
+import { EntitiesAdminPage } from "@/pages/admin/EntitiesAdminPage";
+import { PendingMaterialsPage } from "@/pages/admin/PendingMaterialsPage";
+import { AuditLogPage } from "@/pages/admin/AuditLogPage";
+import { ToastProvider } from "@/components/Toast";
+
+export default function App() {
+  return (
+    <BrowserRouter>
+      <AuthProvider>
+        <ToastProvider>
+          <Routes>
+            <Route path="/login" element={<LoginPage />} />
+            <Route element={<RequireAuth />}>
+              <Route element={<Layout />}>
+                <Route path="/dashboard" element={<Dashboard />} />
+                <Route path="/gate" element={<GatePage />} />
+                <Route path="/persons" element={<PersonListPage />} />
+                <Route path="/persons/new" element={<PersonRegisterPage />} />
+                <Route path="/persons/:id" element={<PersonDetailPage />} />
+                <Route path="/materials" element={<MaterialListPage />} />
+                <Route path="/materials/new" element={<MaterialRegisterPage />} />
+                <Route path="/materials/:id" element={<MaterialDetailPage />} />
+                <Route path="/history" element={<HistoryPage />} />
+
+                <Route element={<RequireAdmin />}>
+                  <Route path="/admin/users" element={<UsersAdminPage />} />
+                  <Route path="/admin/categories" element={<CategoriesAdminPage />} />
+                  <Route path="/admin/authorization" element={<AuthorizationAdminPage />} />
+                  <Route path="/admin/entities" element={<EntitiesAdminPage />} />
+                  <Route path="/admin/pending-materials" element={<PendingMaterialsPage />} />
+                  <Route path="/admin/audit-logs" element={<AuditLogPage />} />
+                </Route>
+
+                <Route path="/" element={<Navigate to="/dashboard" replace />} />
+                
+              </Route>
+            </Route>
+            <Route path="*" element={<Navigate to="/dashboard" replace />} />
+          </Routes>
+        </ToastProvider>
+      </AuthProvider>
+    </BrowserRouter>
+  );
+}
+
+
+
+===== FILE: src\index.css =====
+:root {
+  --bg: #f1f5f9;
+  --surface: #ffffff;
+  --border: #e2e8f0;
+  --text: #0f172a;
+  --text-muted: #64748b;
+  --primary: #1d4ed8;
+  --primary-hover: #1e40af;
+  --danger: #dc2626;
+  --danger-bg: #fef2f2;
+  --success: #16a34a;
+  --success-bg: #f0fdf4;
+  --warning: #d97706;
+  --radius: 10px;
+  --shadow: 0 1px 3px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-lg: 0 10px 25px rgba(15, 23, 42, 0.08);
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+
+* { box-sizing: border-box; }
+
+html, body, #root { height: 100%; margin: 0; }
+
+body {
+  font-family: var(--font);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 15px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+.app-shell { display: flex; min-height: 100vh; }
+
+.sidebar {
+  width: 240px;
+  background: #0f172a;
+  color: #e2e8f0;
+  padding: 20px 0;
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+}
+
+.sidebar .brand {
+  padding: 0 20px 20px;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  border-bottom: 1px solid rgba(226, 232, 240, 0.1);
+}
+
+.sidebar nav a {
+  display: block;
+  padding: 10px 20px;
+  color: #cbd5e1;
+  text-decoration: none;
+  font-size: 14px;
+  border-left: 3px solid transparent;
+}
+
+.sidebar nav a:hover { background: rgba(148, 163, 184, 0.1); color: #fff; }
+
+.sidebar nav a.active {
+  background: rgba(59, 130, 246, 0.15);
+  border-left-color: #3b82f6;
+  color: #fff;
+  font-weight: 600;
+}
+
+.main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 12px 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.content { padding: 24px; flex: 1; max-width: 1280px; width: 100%; }
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 20px;
+  box-shadow: var(--shadow);
+}
+
+.card + .card { margin-top: 16px; }
+
+button, .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 9px 16px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+button:hover { background: #f1f5f9; }
+
+button.primary { background: var(--primary); color: #fff; border-color: var(--primary); }
+button.primary:hover { background: var(--primary-hover); }
+
+button.danger { background: var(--danger); color: #fff; border-color: var(--danger); }
+
+button:disabled { opacity: 0.55; cursor: not-allowed; }
+
+.form-field { margin-bottom: 16px; }
+
+.form-label {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  margin-bottom: 6px;
+}
+
+.form-input, .form-select, .form-textarea {
+  width: 100%;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 14px;
+  background: var(--surface);
+  color: var(--text);
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.form-input:focus, .form-select:focus, .form-textarea:focus {
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(29, 78, 216, 0.12);
+}
+
+.form-input.error { border-color: var(--danger); }
+
+.form-error { display: block; font-size: 12px; color: var(--danger); margin-top: 4px; }
+
+.form-hint { display: block; font-size: 12px; color: var(--text-muted); margin-top: 4px; }
+
+.table { width: 100%; border-collapse: collapse; font-size: 14px; }
+
+.table th {
+  text-align: left;
+  padding: 10px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  color: var(--text-muted);
+  background: #f8fafc;
+  border-bottom: 1px solid var(--border);
+}
+
+.table td { padding: 12px; border-bottom: 1px solid var(--border); }
+.table tbody tr:hover { background: #f8fafc; }
+
+.badge {
+  display: inline-block;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.badge.success { background: var(--success-bg); color: var(--success); }
+.badge.danger  { background: var(--danger-bg); color: var(--danger); }
+.badge.warning { background: #fffbeb; color: var(--warning); }
+.badge.neutral { background: #f1f5f9; color: var(--text-muted); }
+
+.alert {
+  padding: 12px 16px;
+  border-radius: 6px;
+  font-size: 14px;
+  margin-bottom: 16px;
+}
+.alert.success { background: var(--success-bg); color: var(--success); border: 1px solid #bbf7d0; }
+.alert.danger  { background: var(--danger-bg); color: var(--danger);  border: 1px solid #fecaca; }
+.alert.warning { background: #fffbeb; color: var(--warning); border: 1px solid #fde68a; }
+
+.page-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 20px;
+}
+.page-header h1 { font-size: 22px; font-weight: 700; margin: 0; }
+.page-header .subtitle { font-size: 13px; color: var(--text-muted); margin-top: 2px; }
+
+@media (max-width: 768px) {
+  .app-shell { flex-direction: column; }
+  .sidebar { width: 100%; flex-direction: row; overflow-x: auto; padding: 0; }
+  .sidebar .brand { display: none; }
+  .sidebar nav { display: flex; }
+  .sidebar nav a { border-left: none; border-bottom: 3px solid transparent; white-space: nowrap; }
+  .content { padding: 16px; }
+  .page-header { flex-direction: column; align-items: flex-start; gap: 8px; }
+}
+
+
+===== FILE: src\main.tsx =====
+import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import "./index.css";
+import App from "./App.tsx";
+
+createRoot(document.getElementById("root")!).render(
+  <StrictMode>
+    <App />
+  </StrictMode>
+);
+
+
+
+===== FILE: src\vite-env.d.ts =====
+/// <reference types="vite/client" />

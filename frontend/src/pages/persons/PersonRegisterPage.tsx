@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { registerPerson, uploadPersonPhoto } from "@/api/persons";
 import type { PersonType } from "@/types/api";
@@ -12,7 +12,8 @@ export function PersonRegisterPage() {
   const [identityVerified, setIdentityVerified] = useState(false);
   const [photoBlob, setPhotoBlob] = useState<Blob | null>(null);
   const [photoPreview, setPhotoPreview] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   function handlePhotoFile(file: File) {
@@ -20,138 +21,175 @@ export function PersonRegisterPage() {
     setPhotoPreview(URL.createObjectURL(file));
   }
 
-  async function handleSubmit(e: React.FormEvent) {
+  function validate() {
+    const e: Record<string, string> = {};
+    if (!fullName.trim()) e.fullName = "Full name is required";
+    else if (fullName.trim().length < 2) e.fullName = "Name too short";
+    if (personType !== "GUEST" && !identificationNumber.trim())
+      e.identificationNumber = "ID number is required for students and staff";
+    if (phone && !/^[0-9+\-\s]{7,15}$/.test(phone.trim()))
+      e.phone = "Enter a valid phone number";
+    if (!identityVerified) e.identityVerified = "Please confirm you checked the ID";
+    setErrors(e);
+    return Object.keys(e).length === 0;
+  }
+
+  async function onSubmit(e: FormEvent) {
     e.preventDefault();
-    setError(null);
+    setSubmitError(null);
+    if (!validate()) return;
+
     setSaving(true);
     try {
       const created = await registerPerson({
         personType,
-        fullName,
-        identificationNumber: identificationNumber || null,
+        fullName: fullName.trim(),
+        identificationNumber: identificationNumber.trim() || null,
         identityDocumentType: null,
         identityDocumentNumber: null,
-        phone: phone || null,
+        phone: phone.trim() || null,
         identityVerified,
       });
-      if (photoBlob) {
-        await uploadPersonPhoto(created.id, photoBlob);
-      }
+      if (photoBlob) await uploadPersonPhoto(created.id, photoBlob);
       navigate(`/persons/${created.id}`);
     } catch (err: any) {
-      setError(err?.response?.data?.message ?? "Failed to save person");
+      setSubmitError(err?.message ?? "Failed to save person");
     } finally {
       setSaving(false);
     }
   }
 
   return (
-    <form onSubmit={handleSubmit} style={{ maxWidth: 700 }}>
-      <h2>Register person</h2>
-
-      <div style={{ marginBottom: 12 }}>
-        <label>Person type</label>
-        <select
-          value={personType}
-          onChange={(e) => setPersonType(e.target.value as PersonType)}
-          style={{ display: "block", width: "100%", padding: 8 }}
-        >
-          <option value="STUDENT">Student</option>
-          <option value="STAFF">Staff</option>
-          <option value="GUEST">Guest</option>
-        </select>
-      </div>
-
-      <div style={{ marginBottom: 12 }}>
-        <label>Full name *</label>
-        <input
-          value={fullName}
-          onChange={(e) => setFullName(e.target.value)}
-          required
-          style={{ display: "block", width: "100%", padding: 8 }}
-        />
-      </div>
-
-      <div style={{ marginBottom: 12 }}>
-        <label>Identification number (Student/Staff ID) *</label>
-        <input
-          value={identificationNumber}
-          onChange={(e) => setIdentificationNumber(e.target.value)}
-          style={{ display: "block", width: "100%", padding: 8 }}
-        />
-      </div>
-
-      <div style={{ marginBottom: 12 }}>
-        <label>Phone (optional)</label>
-        <input
-          value={phone}
-          onChange={(e) => setPhone(e.target.value)}
-          style={{ display: "block", width: "100%", padding: 8 }}
-        />
-      </div>
-
-      <div style={{ marginBottom: 12 }}>
-        <label>
-          <input
-            type="checkbox"
-            checked={identityVerified}
-            onChange={(e) => setIdentityVerified(e.target.checked)}
-          />{" "}
-          I checked the ID card / identity document
-        </label>
-      </div>
-
-      <div style={{ marginBottom: 12, padding: 12, border: "1px solid #e2e8f0", borderRadius: 8 }}>
-        <div style={{ fontWeight: 600, marginBottom: 8 }}>
-          Photograph (optional ? recommended)
+    <>
+      <div className="page-header">
+        <div>
+          <h1>Register person</h1>
+          <div className="subtitle">Add a student, staff member, or guest</div>
         </div>
+        <button type="button" onClick={() => navigate("/persons")}>Back to persons</button>
+      </div>
 
-        <label style={{ display: "inline-block", cursor: "pointer" }}>
-          <input
-            type="file"
-            accept="image/*"
-            capture="user"
-            style={{ display: "none" }}
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) handlePhotoFile(f);
-            }}
-          />
-          <span
-            style={{
-              display: "inline-block",
-              padding: "8px 16px",
-              border: "1px solid #cbd5e1",
-              borderRadius: 6,
-              background: "#fff",
-            }}
-          >
-            Choose photo / Open camera
-          </span>
-        </label>
+      <div className="card" style={{ maxWidth: 760 }}>
+        {submitError && <div className="alert danger">{submitError}</div>}
 
-        {photoPreview && (
-          <div style={{ marginTop: 12 }}>
-            <img
-              src={photoPreview}
-              alt="Person photograph preview"
-              style={{ width: 200, height: 200, objectFit: "cover", borderRadius: 8 }}
-            />
+        <form onSubmit={onSubmit} noValidate>
+          <div className="form-field">
+            <label className="form-label" htmlFor="type">Person type *</label>
+            <select
+              id="type"
+              className="form-select"
+              value={personType}
+              onChange={(e) => setPersonType(e.target.value as PersonType)}
+            >
+              <option value="STUDENT">Student</option>
+              <option value="STAFF">Staff</option>
+              <option value="GUEST">Guest</option>
+            </select>
+            <span className="form-hint">
+              Students and staff require an identification number; guests may be registered without one.
+            </span>
           </div>
-        )}
-      </div>
 
-      {error && (
-        <div style={{ color: "#b91c1c", marginBottom: 12 }}>{error}</div>
-      )}
+          <div className="form-field">
+            <label className="form-label" htmlFor="name">Full name *</label>
+            <input
+              id="name"
+              className={`form-input ${errors.fullName ? "error" : ""}`}
+              value={fullName}
+              onChange={(e) => setFullName(e.target.value)}
+              placeholder="e.g. Abebe Kebede"
+            />
+            {errors.fullName && <span className="form-error">{errors.fullName}</span>}
+          </div>
 
-      <div style={{ display: "flex", gap: 8 }}>
-        <button type="button" onClick={() => navigate(-1)}>Cancel</button>
-        <button type="submit" disabled={saving}>
-          {saving ? "Saving…" : "Save person"}
-        </button>
+          <div className="form-field">
+            <label className="form-label" htmlFor="idnum">
+              Identification number {personType !== "GUEST" && "*"}
+            </label>
+            <input
+              id="idnum"
+              className={`form-input ${errors.identificationNumber ? "error" : ""}`}
+              value={identificationNumber}
+              onChange={(e) => setIdentificationNumber(e.target.value)}
+              placeholder={personType === "STUDENT" ? "e.g. DBU1701171" : "e.g. STAFF-001"}
+            />
+            {errors.identificationNumber && (
+              <span className="form-error">{errors.identificationNumber}</span>
+            )}
+          </div>
+
+          <div className="form-field">
+            <label className="form-label" htmlFor="phone">Phone (optional)</label>
+            <input
+              id="phone"
+              className={`form-input ${errors.phone ? "error" : ""}`}
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              placeholder="e.g. 0904000846"
+            />
+            {errors.phone && <span className="form-error">{errors.phone}</span>}
+          </div>
+
+          <div className="form-field">
+            <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <input
+                type="checkbox"
+                checked={identityVerified}
+                onChange={(e) => setIdentityVerified(e.target.checked)}
+              />
+              <span>I checked the ID card / identity document</span>
+            </label>
+            {errors.identityVerified && (
+              <span className="form-error">{errors.identityVerified}</span>
+            )}
+          </div>
+
+          <div className="form-field">
+            <label className="form-label">Photograph (optional, recommended)</label>
+            <div style={{ display: "flex", alignItems: "center", gap: 16, flexWrap: "wrap" }}>
+              <label
+                style={{
+                  display: "inline-block",
+                  padding: "8px 16px",
+                  border: "1px solid var(--border)",
+                  borderRadius: 6,
+                  cursor: "pointer",
+                  background: "var(--surface)",
+                }}
+              >
+                <input
+                  type="file"
+                  accept="image/*"
+                  style={{ display: "none" }}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) handlePhotoFile(f);
+                  }}
+                />
+                Choose photo
+              </label>
+              {photoPreview && (
+                <img
+                  src={photoPreview}
+                  alt="Preview"
+                  style={{ width: 120, height: 120, objectFit: "cover", borderRadius: 8, border: "1px solid var(--border)" }}
+                />
+              )}
+            </div>
+            <span className="form-hint">
+              A photo helps the officer verify the person at the gate.
+            </span>
+          </div>
+
+          <div style={{ display: "flex", gap: 8, marginTop: 20 }}>
+            <button type="button" onClick={() => navigate(-1)}>Cancel</button>
+            <button type="submit" className="primary" disabled={saving}>
+              {saving ? "Saving…" : "Save person"}
+            </button>
+          </div>
+        </form>
       </div>
-    </form>
+    </>
   );
 }
 

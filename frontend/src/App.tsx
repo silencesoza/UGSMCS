@@ -49,6 +49,7 @@ export default function App() {
                 </Route>
 
                 <Route path="/" element={<Navigate to="/dashboard" replace />} />
+                
               </Route>
             </Route>
             <Route path="*" element={<Navigate to="/dashboard" replace />} />
